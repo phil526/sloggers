@@ -5,7 +5,7 @@ import { type Buf, SR, amp, clang, decay, fade, filt, fm, grains, hump, line, mi
 import { menuTick, menuChime, CHIME_LEVEL } from './chimes';
 
 export type Sfx = 'bat' | 'batBig' | 'edge' | 'bounce' | 'stumps' | 'glove' | 'whoosh' | 'cheer' | 'roar' | 'groan' | 'ooh' | 'applause' |
-  'glass' | 'alarm' | 'pop' | 'thud' | 'fire' | 'coin' | 'tick' | 'chime' | 'win' | 'lose' | 'beep' | 'super' | 'release';
+  'glass' | 'alarm' | 'pop' | 'thud' | 'fire' | 'coin' | 'tick' | 'chime' | 'win' | 'lose' | 'beep' | 'super' | 'release' | 'heart';
 
 const done = (x: Buf, peak = 0.9, tail = 0.03): Buf => fade(norm(filt(x, 'hp', 30), peak), 0.001, tail);
 
@@ -38,6 +38,7 @@ function make(): Record<Sfx, Buf> {
     lose: done(mix(...[7, 4, 0, -5].map((s, i) => [amp(osc(0.7, 392 * Math.pow(2, s / 12), 'tri'), pluck(0.01, 0.25)), 0.7, i * 0.18] as [Buf, number, number])), 0.6),
     beep: done(mix([amp(osc(0.08, 1760, 'sq'), decay(0.03)), 1], [amp(osc(0.08, 1760, 'sq'), decay(0.03)), 1, 0.12]), 0.3),
     super: done(mix([amp(osc(1.0, slide(200, 900, 0.5), 'saw'), hump(1.0, 0.7)), 0.4], [amp(filt(noise(1.0, r), 'bp', slide(400, 3000, 0.5), 1.5), hump(1.0, 0.7)), 1]), 0.7, 0.2),
+    heart: done(mix([amp(osc(0.16, slide(70, 42, 0.06)), decay(0.05)), 1], [amp(osc(0.16, slide(64, 38, 0.06)), decay(0.05)), 0.75, 0.17]), 0.8),
     release: done(amp(filt(noise(0.18, r), 'bp', 900, 1.2), hump(0.18)), 0.35),
   };
 }
@@ -69,7 +70,10 @@ export class Audio {
   }
 
   setVolume(v: number): void { this.volume = v; if (this.master) this.master.gain.value = v; }
-  setCrowd(v: number): void { this.crowdVolume = v; if (this.ambGain) this.ambGain.gain.value = 0.18 * v; }
+  private boost = 0;
+  setCrowd(v: number): void { this.crowdVolume = v; if (this.ambGain) this.ambGain.gain.value = 0.18 * v * (1 + this.boost * 2); }
+  /** Last-ball tension: the murmur swells (0 calm .. 1 everyone on their feet). */
+  crowdBoost(k: number): void { if (Math.abs(k - this.boost) < 0.01) return; this.boost = k; this.setCrowd(this.crowdVolume); }
 
   play(name: Sfx, gain = 1, rate = 1, pan = 0): void {
     const ctx = this.ctx, b = this.bufs[name];

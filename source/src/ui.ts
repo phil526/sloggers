@@ -5,6 +5,7 @@ import './ui.css';
 import type { Game, MatchStats, UIHooks } from './game';
 import { COMBO_MAX } from './game';
 import { BOWLERS, type BowlerDef } from './sim/physics';
+import { BATS, KITS, LIFE_PRICE, MISSIONS } from './meta';
 import { IS_XBOX, type Input, type PadNav } from './input';
 import type { Audio } from './audio/audio';
 
@@ -16,7 +17,7 @@ export interface Settings { sound: number; crowd: number; vibration: boolean; to
 const DEFAULTS: Settings = { sound: 8, crowd: 7, vibration: true, touch: 'joystick', marker: true, pace: 'normal' };
 const PACE = { gentle: 0.76, normal: 0.9, spicy: 1.05 };
 
-type Screen = 'title' | 'pick' | 'howto' | 'settings' | 'pause' | 'results' | 'none';
+type Screen = 'title' | 'pick' | 'howto' | 'settings' | 'pause' | 'results' | 'shop' | 'none';
 
 const h = (tag: string, cls = '', html = ''): HTMLElement => { const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; };
 
@@ -34,6 +35,11 @@ export class UI implements UIHooks {
   private bonusEl = h('div', 'bonus');
   private introEl = h('div', 'introcard');
   private hintEl = h('div', 'hint');
+  private shotEl = h('div', 'shotinfo');
+  private runEl = h('div', 'runcall');
+  private dramaEl = h('div', 'dramabar');
+  private missionEl = h('div', 'missionpop');
+  private shotKey = '';
   settings: Settings = { ...DEFAULTS };
   game!: Game;
   private lastResults: MatchStats | null = null;
@@ -42,7 +48,7 @@ export class UI implements UIHooks {
     try { Object.assign(this.settings, JSON.parse(localStorage.getItem('sloggers.settings') || '{}')); } catch { /* fresh */ }
     parent.appendChild(this.root);
     if (IS_XBOX || /[?&]tv\b/.test(location.search)) document.documentElement.classList.add('tv');
-    this.root.append(this.hudEl, this.touchEl, this.stampEl, this.timingEl, this.callEl, this.bonusEl, this.introEl, this.hintEl);
+    this.root.append(this.hudEl, this.dramaEl, this.touchEl, this.stampEl, this.timingEl, this.callEl, this.bonusEl, this.introEl, this.hintEl, this.shotEl, this.runEl, this.missionEl);
     input.onNav = d => this.nav(d);
     input.onPause = () => this.pauseKey();
     input.onDevice = () => this.refreshHints();
@@ -86,20 +92,23 @@ export class UI implements UIHooks {
     if (s === 'title') {
       el.append(h('div', 'logo', `<div class="logo-main">SLOGGERS</div><div class="logo-sub">ARCADE CRICKET · SMASH IT OUT OF THE GROUND</div>`));
       const menu = h('div', 'menu');
-      menu.append(this.btn('PLAY', () => this.show('pick'), 'primary'), this.btn('HOW TO PLAY', () => this.show('howto')), this.btn('SETTINGS', () => { this.back = 'title'; this.show('settings'); }));
+      menu.append(this.btn('PLAY', () => this.show('pick'), 'primary'), this.btn('SHOP', () => this.show('shop')), this.btn('HOW TO PLAY', () => this.show('howto')), this.btn('SETTINGS', () => { this.back = 'title'; this.show('settings'); }));
       if (ARCADE) menu.append(this.btn('BACK TO ARCADE', goToArcade, 'danger'));
       el.append(menu);
       el.append(h('div', 'coins-line', `<span class="coin"></span> ${game.coinsTotal} COINS`));
       if (IS_XBOX) el.append(h('div', 'note', 'HOLD THE MENU BUTTON, THEN CHOOSE "USE GAME CONTROLS" IF THE CONTROLLER MOVES A POINTER.<br>HOLD THE VIEW BUTTON FOR FULL SCREEN.'));
-      el.append(h('div', 'note small', 'Prototype · working title'));
+      el.append(h('div', 'note small', 'Prototype 0.2 · working title'));
     } else if (s === 'pick') {
       el.append(h('h2', '', 'PICK YOUR BOWLER'));
       const beaten = game.beaten();
       const row = h('div', 'cards');
       for (const b of BOWLERS) {
+        const st = game.save.stars[b.id] ?? [];
+        const stars = [0, 1, 2].map(i => `<i class="${st[i] ? 'on' : ''}">★</i>`).join('');
         const c = h('button', 'card' + (b.boss ? ' boss' : ''), `
           <div class="card-face ${b.id}"></div>
           <div class="card-name">${b.name}${beaten.includes(b.id) ? ' <span class="tick">✔</span>' : ''}</div>
+          <div class="card-stars">${stars}</div>
           <div class="card-title">${b.title}${b.boss ? ' · <b>BOSS</b>' : ''}</div>
           <div class="card-trick">${b.trick}</div>
           <div class="card-chase">CHASE <b>${b.target}</b> OFF <b>${b.balls}</b> BALLS · ${b.wickets} WICKETS</div>`);
@@ -110,15 +119,20 @@ export class UI implements UIHooks {
       const m = h('div', 'menu row'); m.append(this.btn('BACK', () => this.show('title'), 'small')); el.append(m);
     } else if (s === 'howto') {
       el.append(h('h2', '', 'HOW TO PLAY'));
-      el.append(h('div', 'panel', `
+      el.append(h('div', 'panel howto-panel', `
         <p><b>Time your swing</b> as the ball reaches you. Gold ring = where it will bounce.</p>
-        <p><b>SWING</b> is a safe drive along the ground. <b>SLOG</b> goes high and far for sixes, but miss-time it and you'll be caught.</p>
-        <p><b>Aim</b> left for the leg side, right for the off side. Hit the <b>pavilion window, scoreboard, cars, tea tent or the blimp</b> for bonus runs.</p>
+        <p><b>SWING</b> is a safe drive. Hold <b>up</b> to <b>LOFT</b> it over the infield, <b>down</b> to keep it <b>ALONG THE GROUND</b> (no catches).</p>
+        <p><b>SLOG</b> goes high and far. <b>Hold SLOG to charge</b> and let go as the ball arrives: more power, but a smaller sweet spot. Hold <b>down</b> with SLOG to <b>SCOOP</b> it over the keeper.</p>
+        <p><b>Footwork:</b> step <b>down the pitch</b> to slow balls (easier timing, but miss and you're <b>stumped</b>) or <b>rock back</b> to fast ones.</p>
+        <p><b>Read the hand:</b> the bowler's hand glows before a trick ball. <span class="t-fire">Orange</span> fireball, <span class="t-red">red</span> bouncer, <span class="t-yel">yellow</span> yorker, <span class="t-blue">blue</span> spin, <span class="t-purp">purple</span> wobble, <span class="t-moon">white</span> moon ball, <span class="t-grn">green</span> sneaky one.</p>
+        <p><b>Runs:</b> the batters take a safe single. <b>Tap SWING</b> while they run to go for 2 or 3, but push your luck and you're <b>run out</b>.</p>
+        <p><b>Aim</b> left for the leg side, right for the off side. Hit the <b>pavilion window, scoreboard, cars, tea tent or the blimp</b> for bonus runs. Score in one place and the bowler <b>moves a fielder</b> there. Hit two sixes and the bowler <b>loses their temper</b>.</p>
         <p>Good and perfect hits fill the <b>COMBO</b> meter. When it's full your next swing is a flaming <b>SUPER SHOT</b>, steered at whatever you aim for (straight = the blimp).</p>
+        <p>Each bowler has <b>3 missions</b> (★). Spend coins in the <b>SHOP</b> on bats, kits and second lives.</p>
         <div class="keys">
-          <div><b>Keyboard</b> A / D or ← → aim · Space swing · K or Shift slog · Esc pause</div>
-          <div><b>Controller</b> stick aim · A swing · X or RT slog · Menu pause</div>
-          <div><b>Touch</b> stick (or D-pad) aim · SWING and SLOG buttons</div>
+          <div><b>Keyboard</b> A / D aim · W / S loft / ground · Space swing · hold K or Shift slog · E step in · Q rock back · Esc pause</div>
+          <div><b>Controller</b> stick aim, up / down for shots · A swing · hold X or RT slog · RB step in · LB rock back · Menu pause</div>
+          <div><b>Touch</b> stick (or D-pad) aim and up / down · SWING · hold SLOG · STEP IN and BACK buttons</div>
         </div>`));
       const m = h('div', 'menu row'); m.append(this.btn('BACK', () => this.show('title'), 'small')); el.append(m);
     } else if (s === 'settings') {
@@ -151,7 +165,39 @@ export class UI implements UIHooks {
         this.btn('QUIT TO MENU', () => { game.toMenu(); this.show('title'); }),
       );
       if (ARCADE) menu.append(this.btn('BACK TO ARCADE', goToArcade, 'danger'));
+      el.append(this.missionList(game.bowler.id, game.missionsDone));
       el.append(menu);
+    } else if (s === 'shop') {
+      el.append(h('h2', '', 'SHOP'));
+      el.append(h('div', 'coins-line', `<span class="coin"></span> ${game.coinsTotal} COINS`));
+      const p = h('div', 'panel shop-list');
+      const sv = game.save;
+      const row = (name: string, blurb: string, right: string, cls: string, fn: () => void) => {
+        const b = h('button', 'shop-item ' + cls, `<span class="si-name">${name}</span><span class="si-blurb">${blurb}</span><span class="si-right">${right}</span>`);
+        b.addEventListener('click', () => { this.audio.unlock(); fn(); });
+        p.append(b);
+      };
+      const refresh = () => { const f = this.focus; this.show('shop'); this.setFocus(f, false); };
+      const buy = (id: string, price: number, then: () => void) => {
+        if (game.buy(id, price)) { this.audio.play('coin', 0.9); then(); refresh(); }
+        else { this.audio.play('beep', 0.6); this.bonus('NOT ENOUGH COINS'); }
+      };
+      p.append(h('div', 'shop-head', 'BATS'));
+      for (const b of BATS) {
+        const own = sv.owned.includes(b.id), on = sv.bat === b.id;
+        row(b.name, b.blurb, on ? 'EQUIPPED' : own ? 'USE' : `<span class="coin"></span>${b.price}`, on ? 'on' : own ? 'own' : '',
+          () => own ? (game.equip('bat', b.id), this.audio.play('chime', 1), refresh()) : buy(b.id, b.price, () => game.equip('bat', b.id)));
+      }
+      p.append(h('div', 'shop-head', 'KITS'));
+      for (const k of KITS) {
+        const own = sv.owned.includes(k.id), on = sv.kit === k.id;
+        row(k.name, k.blurb, on ? 'EQUIPPED' : own ? 'USE' : `<span class="coin"></span>${k.price}`, on ? 'on' : own ? 'own' : '',
+          () => own ? (game.equip('kit', k.id), this.audio.play('chime', 1), refresh()) : buy(k.id, k.price, () => game.equip('kit', k.id)));
+      }
+      p.append(h('div', 'shop-head', 'EXTRAS'));
+      row(`Second Life${sv.lives ? ` (you have ${sv.lives})` : ''}`, 'Your first wicket in a match doesn\'t count: a dropped catch, a no-ball. Used up when it saves you.', `<span class="coin"></span>${LIFE_PRICE}`, '', () => buy('life', LIFE_PRICE, () => {}));
+      el.append(p);
+      const m = h('div', 'menu row'); m.append(this.btn('BACK', () => this.show('title'), 'small')); el.append(m);
     } else if (s === 'results') {
       const r = (data as MatchStats) ?? this.lastResults!;
       this.lastResults = r;
@@ -161,11 +207,13 @@ export class UI implements UIHooks {
       p.append(h('div', 'stat-label', `${r.won ? 'Chased' : 'Needed'} ${r.bowler.target} against ${r.bowler.name} · ${r.balls} balls`));
       p.append(h('div', 'stats', `<div>${r.sixes}<small>Sixes</small></div><div>${r.fours}<small>Fours</small></div><div>${r.smashes}<small>Smashes</small></div><div>${r.bestCombo}<small>Best combo</small></div><div>${r.perfects}<small>Perfect hits</small></div><div>+${r.coins}<small>Coins</small></div>`));
       el.append(p);
+      el.append(this.missionList(r.bowler.id, game.missionsDone));
       const menu = h('div', 'menu');
       const i = BOWLERS.findIndex(b => b.id === r.bowler.id);
       if (r.won && i < BOWLERS.length - 1) menu.append(this.btn(`NEXT: ${BOWLERS[i + 1].name}`, () => this.begin(BOWLERS[i + 1].id), 'primary'));
       menu.append(this.btn('PLAY AGAIN', () => this.begin(r.bowler.id), r.won && i < BOWLERS.length - 1 ? '' : 'primary'));
       menu.append(this.btn('PICK BOWLER', () => { game.toMenu(); this.show('pick'); }));
+      menu.append(this.btn('SHOP', () => { game.toMenu(); this.show('shop'); }));
       menu.append(this.btn('MENU', () => { game.toMenu(); this.show('title'); }));
       el.append(menu);
     }
@@ -173,6 +221,12 @@ export class UI implements UIHooks {
     this.screens.set(s, el);
     this.setFocus(0, false);
     this.refreshHints();
+  }
+
+  private missionList(id: BowlerDef['id'], done: boolean[]): HTMLElement {
+    const ever = this.game.save.stars[id] ?? [];
+    return h('div', 'missions', `<div class="m-head">MISSIONS</div>` + MISSIONS[id].map((m, i) =>
+      `<div class="m ${done[i] ? 'done' : ever[i] ? 'ever' : ''}"><i>★</i>${m.text}</div>`).join(''));
   }
 
   private begin(id: BowlerDef['id']): void {
@@ -198,6 +252,7 @@ export class UI implements UIHooks {
     if (!it.length) return;
     this.focus = (i + it.length) % it.length;
     it.forEach((b, k) => b.classList.toggle('focus', k === this.focus));
+    try { it[this.focus].scrollIntoView({ block: 'nearest' }); } catch { /* old browser */ }
     if (sound) this.audio.play('tick', 1);
   }
 
@@ -214,7 +269,7 @@ export class UI implements UIHooks {
       this.audio.play('tick', 1);
       if (this.current === 'pause') this.resume();
       else if (this.current === 'settings') this.show(this.back);
-      else if (this.current === 'pick' || this.current === 'howto') this.show('title');
+      else if (this.current === 'pick' || this.current === 'howto' || this.current === 'shop') this.show('title');
       else if (this.current === 'results') { this.game.toMenu(); this.show('title'); }
     }
   }
@@ -234,7 +289,7 @@ export class UI implements UIHooks {
     const segs = Array.from({ length: COMBO_MAX }, (_, i) => `<i class="${i < g.combo ? 'on' : ''}"></i>`).join('');
     this.hudEl.innerHTML = `
       <div class="score"><div class="runs">${s.runs}<small>/${s.wkts}</small></div><div class="need">${g.needText}</div></div>
-      <div class="mid"><div class="vs">${g.bowler.name}</div><div class="chips">${chips}</div></div>
+      <div class="mid"><div class="vs">${g.bowler.name}${g.angry > 0 ? ' <span class="angry">ANGRY!</span>' : ''}</div><div class="chips">${chips}</div></div>
       <div class="right"><button class="pause-btn" aria-label="Pause"></button><div class="coins"><span class="coin"></span>${g.coinsTotal + s.coins}</div></div>
       <div class="combo ${g.superReady ? 'ready' : ''}"><div class="combo-label">${g.superReady ? 'SUPER SHOT READY!' : 'COMBO'}</div><div class="segs">${segs}</div></div>`;
     this.hudEl.querySelector('.pause-btn')!.addEventListener('click', () => this.pauseKey());
@@ -256,12 +311,36 @@ export class UI implements UIHooks {
   bonus(text: string): void { this.flash(this.bonusEl, text, '', 2000); }
 
   intro(b: BowlerDef): void {
-    this.introEl.innerHTML = `<div class="ic-top">${b.boss ? 'BOSS BOWLER' : b.title.toUpperCase()}</div><div class="ic-name">${b.name}</div><div class="ic-trick">${b.trick}</div><div class="ic-chase">CHASE ${b.target} OFF ${b.balls} BALLS</div>`;
+    this.introEl.innerHTML = `<div class="ic-top">${b.boss ? 'BOSS BOWLER' : b.title.toUpperCase()}</div><div class="ic-name">${b.name}</div><div class="ic-trick">${b.trick}</div><div class="ic-chase">CHASE ${b.target} OFF ${b.balls} BALLS</div><div class="ic-missions">${MISSIONS[b.id].map(m => `<span>★ ${m.text}</span>`).join('')}</div>`;
     this.introEl.classList.remove('show'); void this.introEl.offsetWidth; this.introEl.classList.add('show');
-    setTimeout(() => this.introEl.classList.remove('show'), 2800);
+    setTimeout(() => this.introEl.classList.remove('show'), 3000);
   }
 
   results(s: MatchStats): void { this.show('results', s); }
+
+  shot(label: string, charge: number, step: number): void {
+    const k = `${label}|${Math.round(charge * 20)}|${step}`;
+    if (k === this.shotKey) return;
+    this.shotKey = k;
+    this.shotEl.classList.toggle('on', !!label);
+    if (!label) return;
+    this.shotEl.innerHTML = `<div class="sh-label">${label}${step > 0 ? ' · DOWN THE PITCH' : step < 0 ? ' · BACK' : ''}</div>` +
+      (charge > 0 ? `<div class="power ${charge >= 1 ? 'max' : ''}"><i style="width:${Math.round(charge * 100)}%"></i><span>${charge >= 1 ? 'MAX POWER' : 'POWER'}</span></div>` : '');
+  }
+
+  runPrompt(next: number | null): void {
+    this.runEl.classList.toggle('on', next !== null);
+    if (next === null) return;
+    const how = this.input.padActive ? 'Ⓐ' : this.touchUsed() ? 'TAP SWING' : 'SPACE';
+    this.runEl.innerHTML = next === 1 ? `${how}: RUN!` : `${how}: GO FOR ${next}?`;
+  }
+
+  drama(text: string | null): void {
+    this.root.classList.toggle('drama', !!text);
+    this.dramaEl.textContent = text ?? '';
+  }
+
+  mission(text: string): void { this.flash(this.missionEl, text, '', 2600); }
 
   // ---------------------------------------------------------------- touch and hints
 
@@ -276,7 +355,7 @@ export class UI implements UIHooks {
 
   private hint(): void {
     const t = this.touchUsed() && !this.input.padActive;
-    const txt = this.input.padActive ? 'STICK AIM · Ⓐ SWING · Ⓧ / RT SLOG' : t ? 'AIM WITH THE STICK · TAP SWING OR SLOG AS THE BALL ARRIVES' : 'A / D AIM · SPACE SWING · K SLOG';
+    const txt = this.input.padActive ? 'STICK AIM (UP LOFT, DOWN GROUND) · Ⓐ SWING · HOLD Ⓧ / RT SLOG · RB / LB FOOTWORK' : t ? 'STICK AIMS (UP LOFT, DOWN GROUND) · TAP SWING OR HOLD SLOG AS THE BALL ARRIVES' : 'A / D AIM · W / S LOFT / GROUND · SPACE SWING · HOLD K SLOG · E / Q FOOTWORK';
     this.flash(this.hintEl, txt, '', 3500);
   }
 
@@ -284,35 +363,45 @@ export class UI implements UIHooks {
     const el = this.touchEl;
     // the aim stick: see-through, like NEON WARD's
     const stick = h('div', 'stick', '<div class="base"></div><div class="knob"></div>');
-    const dpad = h('div', 'dpad-cross', '<div class="arm l"><i></i></div><div class="arm r"><i></i></div><div class="arm u"></div><div class="arm d"></div><div class="hub"></div>');
+    const dpad = h('div', 'dpad-cross', '<div class="arm l"><i></i></div><div class="arm r"><i></i></div><div class="arm u"><i></i></div><div class="arm d"><i></i></div><div class="hub"></div>');
     const swing = h('button', 'tbtn swing', '<span>SWING</span>');
     const slog = h('button', 'tbtn slog', '<span>SLOG</span>');
-    el.append(stick, dpad, swing, slog);
+    const stepIn = h('button', 'sbtn in', '<span>STEP IN</span>');
+    const stepBack = h('button', 'sbtn back', '<span>BACK</span>');
+    el.append(stick, dpad, swing, slog, stepIn, stepBack);
     const knob = stick.querySelector('.knob') as HTMLElement;
-    let sid = -1, sx = 0;
-    stick.addEventListener('pointerdown', e => { sid = e.pointerId; sx = e.clientX; stick.setPointerCapture(e.pointerId); e.preventDefault(); });
+    let sid = -1, sx = 0, sy = 0;
+    stick.addEventListener('pointerdown', e => { sid = e.pointerId; sx = e.clientX; sy = e.clientY; stick.setPointerCapture(e.pointerId); e.preventDefault(); });
     stick.addEventListener('pointermove', e => {
       if (e.pointerId !== sid) return;
       const r = stick.clientWidth * 0.4;
-      const dx = Math.max(-r, Math.min(r, e.clientX - sx));
-      knob.style.transform = `translate(calc(-50% + ${dx}px), -50%)`;
+      let dx = e.clientX - sx, dy = e.clientY - sy;
+      const len = Math.hypot(dx, dy);
+      if (len > r) { dx *= r / len; dy *= r / len; }
+      knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
       this.input.touchAim = Math.abs(dx) < r * 0.15 ? 0 : dx / r;
+      this.input.touchVert = Math.abs(dy) < r * 0.35 ? 0 : -dy / r;
     });
-    const endStick = (e: PointerEvent) => { if (e.pointerId !== sid) return; sid = -1; knob.style.transform = ''; this.input.touchAim = 0; };
+    const endStick = (e: PointerEvent) => { if (e.pointerId !== sid) return; sid = -1; knob.style.transform = ''; this.input.touchAim = 0; this.input.touchVert = 0; };
     stick.addEventListener('pointerup', endStick); stick.addEventListener('pointercancel', endStick);
-    // the D-pad: hold left or right
-    const arm = (cls: string, v: number) => {
+    // the D-pad: hold left or right to aim, up or down for the shot
+    const arm = (cls: string, v: number, vert: boolean) => {
       const a = dpad.querySelector('.arm.' + cls) as HTMLElement;
-      a.addEventListener('pointerdown', e => { e.preventDefault(); a.classList.add('down'); this.input.touchAim = v; });
-      const up = () => { a.classList.remove('down'); if (this.input.touchAim === v) this.input.touchAim = 0; };
+      a.addEventListener('pointerdown', e => { e.preventDefault(); a.classList.add('down'); if (vert) this.input.touchVert = v; else this.input.touchAim = v; });
+      const up = () => { a.classList.remove('down'); if (vert) { if (this.input.touchVert === v) this.input.touchVert = 0; } else if (this.input.touchAim === v) this.input.touchAim = 0; };
       a.addEventListener('pointerup', up); a.addEventListener('pointercancel', up); a.addEventListener('pointerleave', up);
     };
-    arm('l', -1); arm('r', 1);
-    for (const [b, a] of [[swing, 'swing'], [slog, 'slog']] as const) {
+    arm('l', -1, false); arm('r', 1, false); arm('u', 1, true); arm('d', -1, true);
+    const tap = (b: HTMLElement, a: 'swing' | 'stepIn' | 'stepBack') => {
       b.addEventListener('pointerdown', e => { e.preventDefault(); b.classList.add('down'); this.input.press(a); });
       const up = () => b.classList.remove('down');
       b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
-    }
+    };
+    tap(swing, 'swing'); tap(stepIn, 'stepIn'); tap(stepBack, 'stepBack');
+    // SLOG: hold to charge, let go to hit
+    slog.addEventListener('pointerdown', e => { e.preventDefault(); slog.classList.add('down'); slog.setPointerCapture(e.pointerId); this.input.touchSlog(true); });
+    const slogUp = () => { if (!slog.classList.contains('down')) return; slog.classList.remove('down'); this.input.touchSlog(false); };
+    slog.addEventListener('pointerup', slogUp); slog.addEventListener('pointercancel', slogUp);
     el.addEventListener('contextmenu', e => e.preventDefault());
   }
 }

@@ -32,7 +32,7 @@ export class FX {
   readonly trail: THREE.Mesh;
   private trailPts: THREE.Vector3[] = [];
   trailLen = 10;
-  trailColour = new THREE.Color(0xffd27a);   // warm gold, never white speed lines
+  trailColour = new THREE.Color(0xffa826);   // warm gold, never white speed lines
 
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
@@ -51,7 +51,7 @@ export class FX {
     const idx: number[] = [];
     for (let i = 0; i < 23; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     g.setIndex(idx);
-    this.trail = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+    this.trail = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.NormalBlending, toneMapped: false }));
     this.trail.frustumCulled = false;
     scene.add(this.trail);
   }
@@ -98,6 +98,11 @@ export class FX {
     for (let i = 0; i < 10; i++) this.spawn('smoke', at, new THREE.Vector3((Math.random() - 0.5) * 3, 1 + Math.random() * 2, (Math.random() - 0.5) * 3), 1.6, 1.4, -0.5, 2);
   }
 
+  /** A puff of steam from an angry bowler's ears. */
+  steam(at: THREE.Vector3): void {
+    for (let i = 0; i < 2; i++) this.spawn('smoke', at.clone().add(new THREE.Vector3((i ? 0.12 : -0.12), 0, 0)), new THREE.Vector3((i ? 0.5 : -0.5), 1.1 + Math.random() * 0.4, 0), 0.7, 0.18, -0.3, 0.8, 0xf4f4f4);
+  }
+
   confetti(at: THREE.Vector3, n = 80): void {
     const cols = [0xe4002b, 0xffc526, 0x1f8fe0, 0x49d86a, 0xffffff, 0xb46bff];
     for (let i = 0; i < n; i++) this.spawn('confetti', at.clone().add(new THREE.Vector3((Math.random() - 0.5) * 8, Math.random() * 3, (Math.random() - 0.5) * 4)), new THREE.Vector3((Math.random() - 0.5) * 6, 4 + Math.random() * 6, (Math.random() - 0.5) * 6), 2.6, 0.12 + Math.random() * 0.06, 4, 0, cols[i % cols.length]);
@@ -109,7 +114,7 @@ export class FX {
     if (this.trailPts.length > this.trailLen) this.trailPts.length = this.trailLen;
     // a short comet tail, never a long streak: cut it at about 2.5 m
     let len = 0;
-    for (let i = 1; i < this.trailPts.length; i++) { len += this.trailPts[i].distanceTo(this.trailPts[i - 1]); if (len > 2.5) { this.trailPts.length = i + 1; break; } }
+    for (let i = 1; i < this.trailPts.length; i++) { len += this.trailPts[i].distanceTo(this.trailPts[i - 1]); if (len > 1.8) { this.trailPts.length = i + 1; break; } }
   }
 
   clearTrail(): void { this.trailPts.length = 0; }

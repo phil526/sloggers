@@ -110,6 +110,15 @@ export function at(f: Flight, t: number, out: V3 = v3()): V3 {
   return out;
 }
 
+/** When and where the ball crosses the line z (footwork moves the batter's hitting point). */
+export function crossAt(f: Flight, z: number): { t: number; p: V3 } | null {
+  for (let i = 1; i < f.p.length; i++) {
+    const a = f.p[i - 1], b = f.p[i];
+    if (a.z < z && b.z >= z) { const k = (z - a.z) / (b.z - a.z); return { t: f.t[i - 1] + k * (f.t[i] - f.t[i - 1]), p: lerp3(a, b, k) }; }
+  }
+  return null;
+}
+
 function lerp3(a: V3, b: V3, k: number): V3 { return v3(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k); }
 
 // ---------------------------------------------------------------- the three bowlers
@@ -136,7 +145,7 @@ export const BOWLERS: BowlerDef[] = [
  * The next ball from a bowler. `n` counts balls in the match from 0. `ease` (0.7 to 1.15) scales the pace with the
  * difficulty setting.
  */
-export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1): Delivery {
+export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1, angry = false): Delivery {
   const base: Delivery = {
     kind: 'normal', call: '', speed: 30, release: v3(0.55, 2.25, -18.6), bounce: v3(0, 0, -6),
     swing: 0, turn: 0, bounceKeep: 0.62, wobble: 0, fire: false,
@@ -146,7 +155,8 @@ export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1):
   if (id === 'ravi') {
     d.speed = 31 + r() * 5;
     d.bounce = v3(line(), 0, -4.5 - r() * 3.5);
-    if (n % 3 === 2) { d.kind = 'fireball'; d.call = 'FIREBALL!'; d.fire = true; d.speed = 39; d.bounce.z = -3.2 - r() * 1.2; d.bounce.x = -0.05 + r() * 0.1; }
+    if (angry) d.speed *= 1.07;
+    if (n % 3 === 2 || (angry && n % 2 === 1)) { d.kind = 'fireball'; d.call = 'FIREBALL!'; d.fire = true; d.speed = 39; d.bounce.z = -3.2 - r() * 1.2; d.bounce.x = -0.05 + r() * 0.1; }
     else if (r() < 0.25) { d.kind = 'bouncer'; d.call = 'BOUNCER!'; d.bounce.z = -9.5 - r(); d.bounceKeep = 0.78; }
     else if (r() < 0.2) { d.kind = 'yorker'; d.call = 'YORKER!'; d.bounce.z = -2.4; d.bounce.x = -0.02; }
   } else if (id === 'tilly') {
@@ -158,16 +168,17 @@ export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1):
     d.swing = way * (1.6 + r() * 2.2);
     d.turn = -way * (1.4 + r() * 1.8);
     d.bounceKeep = 0.55;
-    if (n % 4 === 3) { d.kind = 'drifter'; d.call = 'MEGA DRIFT!'; d.swing = way * 6.5; d.bounce.x = -way * 0.9 + 0.1; d.turn = -way * 1.2; }
+    if (angry) { d.swing *= 1.5; d.turn *= 1.4; }
+    if (n % 4 === 3 || (angry && n % 2 === 1)) { d.kind = 'drifter'; d.call = 'MEGA DRIFT!'; d.swing = way * 6.5; d.bounce.x = -way * 0.9 + 0.1; d.turn = -way * 1.2; }
   } else {
     d.release = v3(0.5, 2.0, -18.7);
-    const pick = n % 4 === 3 ? 'sneaky' : (['normal', 'moon', 'wobble'] as const)[Math.floor(r() * 3)];
+    const pick = n % 4 === 3 || (angry && r() < 0.35) ? 'sneaky' : angry ? (['moon', 'wobble'] as const)[Math.floor(r() * 2)] : (['normal', 'moon', 'wobble'] as const)[Math.floor(r() * 3)];
     d.speed = 22 + r() * 4;
     d.bounce = v3(line(), 0, -4.5 - r() * 2);
     if (pick === 'moon') {
       d.kind = 'moon'; d.call = 'MOON BALL!'; d.speed = 10.5; d.bounce = v3(line() * 0.5, 0, -2.6 - r() * 1.2); d.bounceKeep = 0.5;
     } else if (pick === 'wobble') {
-      d.kind = 'wobble'; d.call = 'WOBBLE BALL!'; d.wobble = 0.32; d.speed = 20;
+      d.kind = 'wobble'; d.call = 'WOBBLE BALL!'; d.wobble = angry ? 0.45 : 0.32; d.speed = 20;
     } else if (pick === 'sneaky') {
       d.kind = 'sneaky'; d.call = 'SNEAKY ONE!'; d.speed = 37; d.bounce = v3(-0.03, 0, -2.6); d.fire = false;
     }
@@ -183,16 +194,19 @@ export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1):
 
 // ---------------------------------------------------------------- timing and the shot
 
-export type ShotType = 'drive' | 'slog' | 'super';
+/** drive (SWING), loft (SWING + up), ground (SWING + down), slog (SLOG), scoop (SLOG + down), super (combo full). */
+export type ShotType = 'drive' | 'loft' | 'ground' | 'slog' | 'scoop' | 'super';
+export const shotFor = (slog: boolean, v: number): ShotType => slog ? (v < -0.5 ? 'scoop' : 'slog') : v > 0.5 ? 'loft' : v < -0.5 ? 'ground' : 'drive';
 export type Grade = 'perfect' | 'good' | 'edge' | 'miss';
 
 /** How long the bat takes from the press to meeting the ball, seconds. */
 export const DOWNSWING = 0.13;
 export const WINDOW = { perfect: 0.04, good: 0.085, edge: 0.14 };
 
-export function grade(err: number, shot: ShotType): Grade {
+/** `k` widens (or narrows) the windows: footwork, power charge and the bat. */
+export function grade(err: number, shot: ShotType, k = 1): Grade {
   const e = Math.abs(err);
-  const w = shot === 'super' ? 3 : shot === 'slog' ? 0.85 : 1;
+  const w = (shot === 'super' ? 3 : shot === 'slog' || shot === 'scoop' ? 0.85 : shot === 'loft' ? 0.92 : 1) * k;
   if (e <= WINDOW.perfect * w) return 'perfect';
   if (e <= WINDOW.good * w) return 'good';
   if (e <= WINDOW.edge * (shot === 'super' ? 2 : 1)) return 'edge';
@@ -205,15 +219,34 @@ export interface Launch { pos: V3; vel: V3; grade: Grade; shot: ShotType; drag: 
  * The ball off the bat. `aim` -1 (leg side, screen left) .. +1 (off side, screen right); `err` the timing error in
  * seconds (negative = early). Azimuth 0 is straight back past the bowler (-z), positive towards +x.
  */
-export function launch(shot: ShotType, g: Grade, aim: number, err: number, contact: V3, r: () => number, fielders: Fielder[] = []): Launch {
+export function launch(shot: ShotType, g: Grade, aim: number, err: number, contact: V3, r: () => number, fielders: Fielder[] = [], power = 1): Launch {
   const deg = Math.PI / 180;
   let az = aim * 62 * deg;
-  if (g === 'perfect' && shot === 'drive' && fielders.length) az = findGap(az, fielders, 16 * deg);
+  if (shot === 'scoop') {
+    // over the keeper's head: fine leg side unless aimed off
+    const side = aim > 0.3 ? 1 : -1;
+    az = side * (160 + r() * 16) * deg + Math.max(-1, Math.min(1, err / WINDOW.edge)) * 10 * deg;
+    const sp = g === 'perfect' ? 31 : g === 'good' ? 26 + r() * 3 : 12 + r() * 5;
+    const el = (g === 'perfect' ? 37 : g === 'good' ? 41 : 62 + r() * 12) * deg;
+    const hh = Math.cos(el) * sp * power;
+    return { pos: { ...contact }, grade: g, shot, azimuth: az, vel: v3(Math.sin(az) * hh, Math.sin(el) * sp * power, -Math.cos(az) * hh), drag: 0.011 };
+  }
+  if (g === 'perfect' && (shot === 'drive' || shot === 'ground') && fielders.length) az = findGap(az, fielders, 16 * deg);
   // early pulls it round to the leg side, late carves it out to the off side
   az += Math.max(-1, Math.min(1, err / WINDOW.edge)) * (g === 'perfect' ? 6 : g === 'good' ? 22 : 40) * deg;
   let speed = 0, elev = 0;
   if (shot === 'super') { speed = 46; elev = 36 * deg; }
-  else if (shot === 'drive') {
+  else if (shot === 'loft') {
+    // over the top: carries the infield, can clear the rope, can be caught in the deep
+    if (g === 'perfect') { speed = 36; elev = 24 * deg; }
+    else if (g === 'good') { speed = 31 + r() * 3; elev = (18 + r() * 8) * deg; }
+    else { speed = 14 + r() * 8; elev = (30 + r() * 25) * deg; }
+  } else if (shot === 'ground') {
+    // along the carpet: safe from catches, rarely a boundary unless perfect
+    if (g === 'perfect') { speed = 31; elev = -2 * deg; }
+    else if (g === 'good') { speed = 25 + r() * 3; elev = -3 * deg; }
+    else { speed = 10 + r() * 6; elev = (r() < 0.7 ? -5 : 15 + r() * 15) * deg; }
+  } else if (shot === 'drive') {
     if (g === 'perfect') { speed = 34; elev = 7 * deg; }
     else if (g === 'good') { speed = 28; elev = (3 + r() * 7) * deg; }
     else { speed = 12 + r() * 8; elev = (r() < 0.5 ? -6 : 18 + r() * 20) * deg; if (err > 0 && r() < 0.6) az = (r() < 0.5 ? -1 : 1) * (115 + r() * 40) * deg; }
@@ -222,6 +255,7 @@ export function launch(shot: ShotType, g: Grade, aim: number, err: number, conta
     else if (g === 'good') { speed = 33 + r() * 3; elev = (34 + r() * 6) * deg; }
     else { speed = 17 + r() * 6; elev = (52 + r() * 18) * deg; }
   }
+  speed *= power;
   const h = Math.cos(elev) * speed;
   return {
     pos: { ...contact }, grade: g, shot, azimuth: az,
@@ -275,7 +309,15 @@ export type Outcome =
   | { kind: 'six'; landT: number }
   | { kind: 'four'; ropeT: number }
   | { kind: 'caught'; by: number; t: number; at: V3; dive: boolean }
-  | { kind: 'fielded'; by: number; t: number; at: V3; runs: number };
+  | { kind: 'fielded'; by: number; t: number; at: V3; runs: number; short: number };
+
+/** Seconds the batters need for 1, 2, 3 runs before the ball is back (fielding time plus the throw). */
+export const RUN_TIMES = [2.0, 4.3, 6.6];
+/** Safe runs for a ball that takes `total` seconds to get back, and how far short (s) the next run would be. */
+export function safeRuns(total: number): { runs: number; short: number } {
+  let runs = 0; while (runs < 3 && total >= RUN_TIMES[runs]) runs++;
+  return { runs, short: runs < 3 ? RUN_TIMES[runs] - total : 9 };
+}
 
 export interface HitPlay {
   t: number[]; p: V3[];
@@ -352,8 +394,8 @@ export function play(l: Launch, fielders: Fielder[], obstacles: ((p: V3) => bool
     else {
       const back = Math.hypot(q.x, q.z + 10) / 24 + 0.5;
       const total = t[b.i] + back;
-      const runs = total < 2.0 ? 0 : total < 4.3 ? 1 : total < 6.6 ? 2 : 3;
-      outcome = { kind: 'fielded', by: b.f, t: t[b.i], at: { ...q }, runs };
+      const sr = safeRuns(total);
+      outcome = { kind: 'fielded', by: b.f, t: t[b.i], at: { ...q }, runs: sr.runs, short: sr.short };
     }
   } else if (ropeT >= 0) {
     outcome = ropeAir ? { kind: 'six', landT: t[t.length - 1] } : { kind: 'four', ropeT };
@@ -363,7 +405,7 @@ export function play(l: Launch, fielders: Fielder[], obstacles: ((p: V3) => bool
     const end = p[p.length - 1];
     fielders.forEach((f, i) => { const d = Math.hypot(end.x - f.pos.x, end.z - f.pos.z); if (d < bd) { bd = d; fi = i; } });
     chase[fi] = { to: v3(end.x, 0, end.z), t: Math.max(t[t.length - 1], REACT + bd / FIELDER_SPEED) };
-    outcome = { kind: 'fielded', by: fi, t: chase[fi].t, at: { ...end }, runs: 3 };
+    outcome = { kind: 'fielded', by: fi, t: chase[fi].t, at: { ...end }, runs: 3, short: 9 };
   }
   // the others drift towards the ball a little
   fielders.forEach((f, i) => {
