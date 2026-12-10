@@ -11,7 +11,7 @@ import { Game } from './game';
 import { UI } from './ui';
 import { DOWNSWING } from './sim/physics';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const q = new URLSearchParams(location.search);
 
 async function boot(): Promise<void> {

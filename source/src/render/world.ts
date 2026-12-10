@@ -206,15 +206,24 @@ export class World {
   private buildRope(): void {
     const pts: THREE.Vector3[] = [];
     for (let a = 0; a <= 360; a += 2) pts.push(round(a, BOUNDARY_R, 0.08));
-    const rope = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 360, 0.09, 6, true), new THREE.MeshLambertMaterial({ color: 0xffffff }));
-    rope.castShadow = false;
-    this.scene.add(rope);
+    const ropeModel = this.mesh('SLG_Rope', new THREE.Vector3(FIELD_CENTRE.x, 0, FIELD_CENTRE.z));
+    if (ropeModel) { ropeModel.castShadow = false; this.scene.add(ropeModel); }
+    else {
+      const rope = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 360, 0.09, 6, true), new THREE.MeshLambertMaterial({ color: 0xffffff }));
+      rope.castShadow = false;
+      this.scene.add(rope);
+    }
     // sponsor-free advertising boards: bright club colours just outside the rope
     const colours = [0xe4002b, 0x1f3a7a, 0xffc526, 0x1e8e4a];
     for (let a = 0, i = 0; a < 360; a += 6, i++) {
-      const p = round(a + 3, BOUNDARY_R + 3.2, 0.45);
-      const b = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.9, 0.12), new THREE.MeshLambertMaterial({ color: colours[i % 4] }));
-      b.position.copy(p); b.lookAt(FIELD_CENTRE.x, 0.45, FIELD_CENTRE.z);
+      // Blender boards (made-up sponsors) facing the middle; plain boxes if the models are missing
+      const model = this.mesh(`SLG_Board_${i % 4}`, round(a + 3, BOUNDARY_R + 3.2, 0));
+      let b: THREE.Object3D;
+      if (model) { b = model; b.lookAt(FIELD_CENTRE.x, 0, FIELD_CENTRE.z); b.rotateY(Math.PI); }
+      else {
+        b = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.9, 0.12), new THREE.MeshLambertMaterial({ color: colours[i % 4] }));
+        b.position.copy(round(a + 3, BOUNDARY_R + 3.2, 0.45)); b.lookAt(FIELD_CENTRE.x, 0.45, FIELD_CENTRE.z);
+      }
       // leave gaps where the sight screens stand
       if (Math.abs(((a + 3) % 360) - 0) < 10 || Math.abs(((a + 3) % 360) - 180) < 10) continue;
       this.scene.add(b);
@@ -289,7 +298,19 @@ export class World {
     const bl = this.mesh('SLG_Blimp');
     if (bl) { bl.castShadow = false; this.blimp.add(bl); s.add(this.blimp); this.targets.push({ id: 'blimp', box: new THREE.Box3(), obj: this.blimp, label: 'BLIMP', hits: 0 }); }
     // far hills
-    for (let a = 0; a < 360; a += 20) {
+    const hills = ['SLG_Hill_A', 'SLG_Hill_B', 'SLG_Hill_C'];
+    if (this.assets.get(hills[0])) {
+      // Blender hills: a patchwork of fields, hedgerows, copses and farms all round the ground
+      for (let a = 0, i = 0; a < 360; a += 24, i++) {
+        const h = this.mesh(hills[i % 3], round(a + (i % 2) * 6, 270 + (i % 3) * 35));
+        if (!h) continue;
+        const sc = 1.35 + (i % 4) * 0.15;
+        h.scale.set(sc, sc * 0.5, sc);   // gentle downs, not cliffs
+        h.lookAt(FIELD_CENTRE.x, 0, FIELD_CENTRE.z); h.rotateY(Math.PI);
+        h.castShadow = false;
+        s.add(h); this.farThings.push(h);
+      }
+    } else for (let a = 0; a < 360; a += 20) {
       const h = new THREE.Mesh(new THREE.SphereGeometry(60 + (a % 3) * 20, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshLambertMaterial({ color: a % 40 ? 0x6f9b52 : 0x7fa860 }));
       h.scale.y = 0.35; h.position.copy(round(a, 280 + (a % 60)));
       s.add(h); this.farThings.push(h);
@@ -379,9 +400,13 @@ export class World {
           let flag: THREE.Object3D | null = null;
           if (n % 3 === 0 && p.arms[1]) {
             flag = new THREE.Group();
-            const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.7, 5).translate(0, 0.35, 0), new THREE.MeshLambertMaterial({ color: 0x8a5a32 }));
-            const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.28).translate(0.21, 0.55, 0), new THREE.MeshLambertMaterial({ color: FLAG_COLOURS[n % FLAG_COLOURS.length], side: THREE.DoubleSide }));
-            flag.add(stick, cloth);
+            const fm = this.mesh(`SLG_FanFlag_${n % FLAG_COLOURS.length}`);
+            if (fm) { fm.castShadow = false; flag.add(fm); }
+            else {
+              const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.7, 5).translate(0, 0.35, 0), new THREE.MeshLambertMaterial({ color: 0x8a5a32 }));
+              const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.28).translate(0.21, 0.55, 0), new THREE.MeshLambertMaterial({ color: FLAG_COLOURS[n % FLAG_COLOURS.length], side: THREE.DoubleSide }));
+              flag.add(stick, cloth);
+            }
             flag.position.copy(p.armRest[1]).multiplyScalar(p.armLen);
             p.arms[1].add(flag);
           }
