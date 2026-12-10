@@ -8,6 +8,20 @@ import { type Fielder, fieldPositions, type BowlerDef } from '../sim/physics';
 
 const tv = new THREE.Vector3();
 
+/** A soft round shadow under someone, for those outside the sun's shadow map (it only covers the middle). */
+let blobMat: THREE.MeshBasicMaterial | null = null;
+export function blobShadow(o: THREE.Object3D, r = 0.5): void {
+  if (!blobMat) {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d')!, gr = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(0,0,0,0.42)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    blobMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false });
+  }
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(r * 2, r * 2), blobMat);
+  m.rotation.x = -Math.PI / 2; m.position.y = 0.025; m.renderOrder = 1;
+  o.add(m);
+}
+
 /** Turn a Person (who faces -Z) to face along (dx, dz). */
 export function faceDir(o: THREE.Object3D, dx: number, dz: number): void {
   if (Math.abs(dx) + Math.abs(dz) < 1e-6) return;
@@ -62,6 +76,7 @@ export class Cast {
       const set = assets.person(kinds[i % 3]);
       if (!set) return;
       const p = new Person(set, mat, 1);
+      blobShadow(p.group);
       this.group.add(p.group);
       this.fielders.push(new FielderView(p, f, i * 1.37));
     });

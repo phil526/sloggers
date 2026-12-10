@@ -97,7 +97,7 @@ export class UI implements UIHooks {
       el.append(menu);
       el.append(h('div', 'coins-line', `<span class="coin"></span> ${game.coinsTotal} COINS`));
       if (IS_XBOX) el.append(h('div', 'note', 'HOLD THE MENU BUTTON, THEN CHOOSE "USE GAME CONTROLS" IF THE CONTROLLER MOVES A POINTER.<br>HOLD THE VIEW BUTTON FOR FULL SCREEN.'));
-      el.append(h('div', 'note small', 'Prototype 0.2 · working title'));
+      el.append(h('div', 'note small', 'Prototype 0.3 · working title'));
     } else if (s === 'pick') {
       el.append(h('h2', '', 'PICK YOUR BOWLER'));
       const beaten = game.beaten();
@@ -310,8 +310,8 @@ export class UI implements UIHooks {
   call(text: string): void { this.flash(this.callEl, text, '', 1300); }
   bonus(text: string): void { this.flash(this.bonusEl, text, '', 2000); }
 
-  intro(b: BowlerDef): void {
-    this.introEl.innerHTML = `<div class="ic-top">${b.boss ? 'BOSS BOWLER' : b.title.toUpperCase()}</div><div class="ic-name">${b.name}</div><div class="ic-trick">${b.trick}</div><div class="ic-chase">CHASE ${b.target} OFF ${b.balls} BALLS</div><div class="ic-missions">${MISSIONS[b.id].map(m => `<span>★ ${m.text}</span>`).join('')}</div>`;
+  intro(b: BowlerDef, ground: string): void {
+    this.introEl.innerHTML = `<div class="ic-ground">${ground}</div><div class="ic-top">${b.boss ? 'BOSS BOWLER' : b.title.toUpperCase()}</div><div class="ic-name">${b.name}</div><div class="ic-trick">${b.trick}</div><div class="ic-chase">CHASE ${b.target} OFF ${b.balls} BALLS</div><div class="ic-missions">${MISSIONS[b.id].map(m => `<span>★ ${m.text}</span>`).join('')}</div>`;
     this.introEl.classList.remove('show'); void this.introEl.offsetWidth; this.introEl.classList.add('show');
     setTimeout(() => this.introEl.classList.remove('show'), 3000);
   }
@@ -333,6 +333,10 @@ export class UI implements UIHooks {
     if (next === null) return;
     const how = this.input.padActive ? 'Ⓐ' : this.touchUsed() ? 'TAP SWING' : 'SPACE';
     this.runEl.innerHTML = next === 1 ? `${how}: RUN!` : `${how}: GO FOR ${next}?`;
+  }
+
+  sixcam(on: boolean): void {
+    this.root.classList.toggle('sixcam', on);
   }
 
   drama(text: string | null): void {

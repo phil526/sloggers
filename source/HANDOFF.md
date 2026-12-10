@@ -22,3 +22,10 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
 - Runs: one safe run is automatic, SWING calls more; `safeRuns()` and the throw timing decide; too many = RUN OUT (`resolveRuns`).
 - Reactive field (`moveField`), bowler moods (`wind`, `angry` balls; `bowl(..., angry)`), missions and the shop in `src/meta.ts` (save key `sloggers.meta`, coins `sloggers.coins`), last-ball drama (`setDrama`, slow run-up, camera push, heartbeat, crowd swell), second life in `out()`.
 - Kits recolour the batter's texture on a canvas (`recolour` in game.ts): navy pixels -> trim, cream -> whites.
+
+## 0.3.0 (10 Dec 2026): the ten ground-visual ideas
+- `src/render/scenery.ts` owns the grounds: `setGround('village'|'seaside'|'stadium')` (Tilly = village garden party, Ravi = Sandbay by the sea, Nana = Googly Park floodlit stadium; `GROUND_OF` in game.ts), `setTime(k)` blends `LOOKS` palettes through the innings (`GROUND_TIMES`), sky shader, clouds + cloud shadows on the grass materials, birds, bunting, crest decal, pitch marks, grass tufts (InstancedMesh, need up normals or they render black), dog, kids, ice-cream van (smash target `icevan`).
+- Village kit models: `tools/blender/make_village.py` -> `assets/models/slg_village.glb` (run the trimesh checker, then `scripts/pack-models.sh`). These export with the front facing -Z, so `Scenery.mesh` turns them an extra 180 degrees after `faceCentre`.
+- Seaside hides countryside trees/hills within 56 degrees of the view past the bowler so the sea shows.
+- World: crowd flags, `wave()` on combo 4+, `crowdCatch()` on sixes, split-flap scoreboard (`drawScore`), worn run-up and footmarks. FX: `leaves`, `chalk`. Cast: `blobShadow`.
+- Game: six-cam (`camMode 'six'`, slow-mo 0.6 while flying, held inside the rope, `.ui.sixcam` blur edges), best-shot replay before results (`startReplay`, skip with any swing).

@@ -14,9 +14,13 @@ import type { Audio, Sfx } from './audio/audio';
 import type { Input, Press } from './input';
 import { BatterRig, KEYS, BAT_SPOT } from './render/batter';
 import { Cast, faceDir, type FielderView } from './render/cast';
+import { GROUND_NAME, type GroundId } from './render/scenery';
+
+/** Which ground each bowler plays at. */
+const GROUND_OF: Record<BowlerDef['id'], GroundId> = { ravi: 'seaside', tilly: 'village', nana: 'stadium' };
 import type { Person } from './render/people';
 
-export type Phase = 'menu' | 'intro' | 'ready' | 'runup' | 'ball' | 'hit' | 'after' | 'over';
+export type Phase = 'menu' | 'intro' | 'ready' | 'runup' | 'ball' | 'hit' | 'after' | 'over' | 'replay';
 
 export interface MatchStats {
   bowler: BowlerDef;
@@ -31,7 +35,9 @@ export interface UIHooks {
   stamp(text: string, kind: 'six' | 'four' | 'out' | 'runs' | 'smash' | 'super' | 'win' | 'dot'): void;
   timing(text: string, kind: 'perfect' | 'good' | 'edge' | 'miss'): void;
   call(text: string): void;
-  intro(b: BowlerDef): void;
+  intro(b: BowlerDef, ground: string): void;
+  /** Six-cam: soft blur round the edges while a six flies. */
+  sixcam(on: boolean): void;
   results(s: MatchStats): void;
   bonus(text: string): void;
   /** The shot the player has chosen right now, the SLOG charge (0..1) and the footwork. */
@@ -172,7 +178,10 @@ export class Game {
   private bowled = false;
   private stumpFly: { m: THREE.Object3D; v: THREE.Vector3; spin: THREE.Vector3 }[] = [];
   private shake = 0;
-  private camMode: 'menu' | 'intro' | 'bat' | 'follow' = 'menu';
+  private camMode: 'menu' | 'intro' | 'bat' | 'follow' | 'six' | 'replay' = 'menu';
+  /** The best shot of the match, for the replay at the end. */
+  private best: { hp: HitPlay; score: number; super: boolean } | null = null;
+  private replayT = 0; private replayCam = new THREE.Vector3(); private replaySide = new THREE.Vector3(1, 0, 0); private replayDone = false;
   private camPos = new THREE.Vector3(30, 22, 30);
   private camLook = new THREE.Vector3(0, 0, -10);
   private followFrom = new THREE.Vector3();
@@ -229,7 +238,8 @@ export class Game {
   toMenu(): void {
     this.phase = 'menu'; this.camMode = 'menu'; this.input.enabled = false; this.paused = false;
     this.input.dropSlog(); this.charge.on = false; this.tell.visible = false;
-    this.setDrama(false); this.ui.runPrompt(null);
+    this.setDrama(false); this.ui.runPrompt(null); this.ui.sixcam(false);
+    this.world.setGround('village'); this.world.scenery.setTime(0.2); this.world.scenery.clearMarks();
     this.bowlerP = this.cast.showBowler(null);
     this.ball.visible = false; this.ballShadow.visible = false;
     this.cast.reset(); this.rig.place(); this.rig.go(KEYS.stance, 0.3);
@@ -255,7 +265,10 @@ export class Game {
     this.setPhase('intro');
     this.camMode = 'intro';
     this.placeBowler(0);
-    this.ui.intro(this.bowler);
+    this.world.setGround(GROUND_OF[this.bowler.id]);
+    this.world.scenery.setTime(0); this.world.scenery.clearMarks();
+    this.best = null; this.replayDone = false;
+    this.ui.intro(this.bowler, GROUND_NAME[GROUND_OF[this.bowler.id]]);
     this.updateScore();
     this.audio.play('applause', 0.5);
   }
@@ -315,7 +328,10 @@ export class Game {
     } catch { /* private mode */ }
     this.input.enabled = false;
     this.setPhase('over');
-    setTimeout(() => { if (this.phase === 'over') this.ui.results(s); }, won ? 2200 : 1600);
+    setTimeout(() => {
+      if (this.phase !== 'over') return;
+      if (this.best && !this.replayDone) this.startReplay(); else this.ui.results(s);
+    }, won ? 2200 : 1600);
   }
 
   beaten(): string[] { try { return JSON.parse(localStorage.getItem('sloggers.beaten') || '[]'); } catch { return []; } }
@@ -377,7 +393,9 @@ export class Game {
     this.realT += dtReal;
     if (this.paused) { this.render(0); return; }
     this.timeScale = this.realT < this.slowUntil ? 0.28 : Math.min(1, this.timeScale + dtReal * 3);
-    const dt = dtReal * this.timeScale;
+    // six-cam: the flight of a six in slow motion
+    const sixSlow = this.camMode === 'six' && this.phase === 'hit' && !this.hitDone ? 0.6 : 1;
+    const dt = dtReal * this.timeScale * sixSlow;
     this.t += dt; this.phaseT += dt;
     this.input.poll(performance.now());
     const press = this.input.take();
@@ -417,6 +435,8 @@ export class Game {
       if (this.phaseT > this.afterFor) this.nextBall();
     } else if (ph === 'over') {
       this.updateAfter(dt);
+    } else if (ph === 'replay') {
+      this.updateReplay(dt, press.swing || press.slog);
     }
     if (ph !== 'runup' && ph !== 'intro') this.poseBowlerAfter(dt);
     // an angry bowler lets off steam
@@ -503,6 +523,7 @@ export class Game {
     if (this.aidMarker) { this.world.bounceMark.position.set(d.bounce.x, 0.025, d.bounce.z); (this.world.bounceMark.material as THREE.MeshBasicMaterial).opacity = 0.9; }
     this.stats.balls++;
     this.ballNo++;
+    this.world.scenery.setTime(Math.min(1, (this.stats.balls - 1) / Math.max(1, this.bowler.balls - 1)));
     this.updateScore();
   }
 
@@ -594,7 +615,12 @@ export class Game {
     this.ball.rotation.x += dt * 40;
     if (d.fire && (this.flameEvery -= dt) < 0) { this.flameEvery = 0.025; this.fx.flame(this.ball.position, tmp2.set(0, 0, 30), true); }
     if (d.fire) this.fx.feedTrail(this.ball.position);
-    if (prevT < f.bounceT && this.ballT >= f.bounceT) { this.audio.play('bounce', 0.5); this.fx.dust(this.ball.position, 0.6); }
+    if (prevT < f.bounceT && this.ballT >= f.bounceT) {
+      this.audio.play('bounce', 0.5); this.fx.dust(this.ball.position, 0.6);
+      const bz = this.ball.position.z;
+      this.world.scenery.pitchMark(this.ball.position.x, bz);
+      if ([0, -1.22, -20.12, -18.9].some(z => Math.abs(bz - z) < 0.3)) this.fx.chalk(this.ball.position);
+    }
 
     // the bat meets the ball
     if (this.swing && this.swing.grade !== 'miss' && this.ballT >= this.cT && !this.hit) return this.doHit();
@@ -668,6 +694,7 @@ export class Game {
       const name = sw.shot === 'drive' || sw.shot === 'slog' ? '' : ' ' + (sw.shot === 'ground' ? 'DRIVE' : SHOT_LABEL[sw.shot]);
       this.ui.timing(g === 'perfect' ? `PERFECT${name}!` : g === 'good' ? `GOOD${name}` : 'EDGED!', g === 'perfect' ? 'perfect' : g === 'good' ? 'good' : 'edge');
       this.stats.bestCombo = Math.max(this.stats.bestCombo, this.combo);
+      if (this.combo >= 4) this.world.wave(this.t);
       if (this.combo >= COMBO_MAX) { this.combo = COMBO_MAX; this.superReady = true; this.ui.bonus('SUPER SHOT READY! NEXT SWING IS ON FIRE'); this.audio.play('fire', 0.6); }
     }
     this.fx.hitStars(toV(contact), sw.grade === 'perfect' || sw.shot === 'super' ? 1 : sw.grade === 'good' ? 0.6 : 0.25);
@@ -678,7 +705,8 @@ export class Game {
     this.fx.clearTrail();
     this.fx.trailColour.set(sw.shot === 'super' ? 0xff7a1a : 0xffa826);
     this.followFrom.copy(this.camPos);
-    this.camMode = 'follow';
+    this.camMode = hp.outcome.kind === 'six' ? 'six' : 'follow';
+    if (this.camMode === 'six') this.ui.sixcam(true);
     this.input.enabled = false;
     // the batters set off if it is safe; the player can call more (and risk a run-out)
     const o = hp.outcome;
@@ -784,6 +812,11 @@ export class Game {
       // the blimp is a moving target
       const tb = this.world.targets.find(t => t.id === 'blimp');
       if (tb && !this.blimpHit && this.world.blimpPop <= 0 && tb.box.containsPoint(this.ball.position)) this.smash(tb, this.ball.position.clone());
+      // into the trees: they shake and drop leaves
+      if (this.ball.position.y > 2 && Math.hypot(this.ball.position.x, this.ball.position.z + 10) > 60) {
+        const tree = this.world.scenery.hitTree(this.ball.position);
+        if (tree) { this.fx.leaves(this.ball.position.clone()); this.audio.play('thud', 0.5, 1.4); }
+      }
     }
     if (this.hitDone) { this.updateThrow(dt); return; }
 
@@ -796,6 +829,10 @@ export class Game {
         if (tgt && !this.smashed.has(tgt) && !(tgt.id === 'blimp' && this.blimpHit)) this.smash(tgt, this.superTarget?.id === 'blimp' ? this.ball.position.clone() : end);
         this.score(6, 'SIX!', 'six');
         this.stats.sixes++;
+        this.world.scenery.scatterBirds();
+        this.world.scenery.fetch(end);
+        if (!tgt && this.world.crowdCatch(end, this.t)) { this.ui.bonus('CAUGHT IN THE CROWD!'); this.audio.play('cheer', 0.8); }
+        this.keepBest(hp, 6 + (tgt ? 3 : 0) + Math.hypot(end.x, end.z) / 30, sw.shot === 'super');
         this.tally.sixKinds.add(this.d!.kind);
         if (this.step > 0) this.tally.stepSix = true;
         if (sw.shot === 'scoop') this.tally.scoopBoundary = true;
@@ -814,6 +851,9 @@ export class Game {
         this.hitDone = true;
         this.score(4, 'FOUR!', 'four');
         this.stats.fours++;
+        hitAt(hp, o.ropeT, tmp2 as unknown as V3);
+        this.world.scenery.fetch(tmp2.clone());
+        this.keepBest(hp, 4, false);
         this.tally.fours++;
         if (sw.shot === 'scoop') this.tally.scoopBoundary = true;
         this.audio.play('cheer', 0.9); this.audio.play('applause', 0.6);
@@ -881,7 +921,7 @@ export class Game {
       this.fx.feedTrail(null);
     }
     // the camera comes back to the batter once the ball is on its way back
-    if (this.camMode === 'follow' && (this.phaseT > 1.4 || (this.throwArc && this.throwArc.t > 0.2))) this.camMode = 'bat';
+    if ((this.camMode === 'follow' || this.camMode === 'six') && (this.phaseT > (this.camMode === 'six' ? 1.8 : 1.4) || (this.throwArc && this.throwArc.t > 0.2))) { this.camMode = 'bat'; this.ui.sixcam(false); }
   }
 
   private toAfter(time: number): void {
@@ -1002,12 +1042,58 @@ export class Game {
       case 'blimp': this.blimpHit = true; this.world.blimpPop = 4.5; this.audio.play('pop', 1); this.fx.confetti(at, 120); this.fx.smoke(at); this.ui.bonus(`BLIMP POPPED! +${bonus} RUNS`); break;
       case 'pavilion': this.audio.play('glass', 1); this.fx.shards(at, 34); this.ui.bonus(`PAVILION WINDOW! +${bonus} RUNS`); break;
       case 'scoreboard': this.audio.play('thud', 1); this.audio.play('beep', 0.6); this.fx.shards(at, 14); this.fx.smoke(at); this.scramble = 2.2; this.ui.bonus(`SCOREBOARD SCRAMBLED! +${bonus} RUNS`); break;
+      case 'icevan': this.audio.play('thud', 1); this.audio.play('beep', 0.5, 0.7); this.fx.confetti(at, 40); this.carWobble = { obj: t.obj, t: 0 }; this.ui.bonus(`ICE-CREAM VAN! +${bonus} RUNS`); break;
       case 'car': this.audio.play('glass', 0.7); this.audio.play('alarm', 0.6); this.fx.shards(at, 16); this.carWobble = { obj: t.obj, t: 0 }; this.ui.bonus(`CAR ALARM! +${bonus} RUNS`); break;
       case 'marquee': this.audio.play('thud', 1); this.fx.smoke(at); this.fx.confetti(at, 30); this.tentWobble = 1.6; this.ui.bonus(`TEA TENT! +${bonus} RUNS`); break;
       default: this.audio.play('thud', 1); this.ui.bonus(`SIGHT SCREEN! +${bonus} RUNS`);
     }
     this.updateScore();
   }
+  // ---------------------------------------------------------------- the best-shot replay
+
+  private keepBest(hp: HitPlay, score: number, isSuper: boolean): void {
+    if (!this.best || score > this.best.score) this.best = { hp, score, super: isSuper };
+  }
+
+  private startReplay(): void {
+    const b = this.best!;
+    this.replayDone = true;
+    this.phase = 'replay'; this.phaseT = 0; this.replayT = 0;
+    this.camMode = 'replay';
+    this.ball.visible = true; this.ball.scale.setScalar(1.6);
+    this.fx.clearTrail();
+    this.fx.trailColour.set(b.super ? 0xff7a1a : 0xffa826);
+    this.rig.place(); this.rig.go(KEYS.followSlog, 0.01);
+    // a side-on camera beside the middle of the ball's flight
+    const end = b.hp.p[b.hp.p.length - 1];
+    const dir = new THREE.Vector3(end.x, 0, end.z).normalize();
+    const side = new THREE.Vector3(-dir.z, 0, dir.x);
+    this.replayCam.set(end.x * 0.35, 0, end.z * 0.35).addScaledVector(side, 26).setY(7);
+    this.replaySide.copy(side);
+    this.camPos.copy(this.replayCam);
+    this.camLook.set(0, 1, -1.5);
+    this.ui.drama('BEST SHOT REPLAY');
+    this.input.enabled = true;
+  }
+
+  private updateReplay(dt: number, skip: boolean): void {
+    const b = this.best!;
+    const dur = Math.min(hitDuration(b.hp), (b.hp.landT > 0 ? b.hp.landT : hitDuration(b.hp)) + 0.6);
+    this.replayT += dt * 0.7;
+    hitAt(b.hp, Math.min(this.replayT, dur), tmp as unknown as V3);
+    this.ball.position.copy(tmp);
+    this.ball.rotation.x += dt * 20;
+    this.fx.feedTrail(this.ball.position);
+    if (b.super && (this.flameEvery -= dt) < 0) { this.flameEvery = 0.05; this.fx.flame(this.ball.position, tmp2.set(0, 0, 0), true); }
+    if (this.replayT > dur + 0.8 || (skip && this.replayT > 0.3)) {
+      this.ui.drama(null);
+      this.input.enabled = false;
+      this.phase = 'over';
+      this.camMode = 'follow';
+      this.ui.results(this.stats);
+    }
+  }
+
   // ---------------------------------------------------------------- moods, the field, missions, the shop
 
   /** The bowler gets wound up by sixes and smashes; two sixes' worth and they lose their temper for 4 balls. */
@@ -1154,6 +1240,28 @@ export class Game {
         want.lerp(DRAMA_CAM, k); look.lerp(DRAMA_LOOK, k);
       }
       if (this.phase === 'ball' && this.f) look.x += Math.max(-0.6, Math.min(0.6, this.ball.position.x * 0.2));
+    } else if (this.camMode === 'replay') {
+      // ride alongside the ball, a little behind it, staying inside the rope
+      const b = this.ball.position;
+      want.copy(b).addScaledVector(this.replaySide, 13);
+      want.y = Math.max(2.5, b.y * 0.7 + 1.5);
+      want.lerp(this.replayCam, 0.25);
+      const rx = want.x, rz = want.z + 10, rr = Math.hypot(rx, rz), lim = BOUNDARY_R - 8;
+      if (rr > lim) { want.x = rx / rr * lim; want.z = rz / rr * lim - 10; }
+      look.copy(b);
+    } else if (this.camMode === 'six') {
+      // six-cam: low and close behind the ball, riding with it into the crowd
+      const b = this.ball.position;
+      const dir = new THREE.Vector3(b.x, 0, b.z + 1).normalize();
+      if (!isFinite(dir.x)) dir.set(0, 0, -1);
+      const dist = Math.hypot(b.x, b.z);
+      const back = Math.min(9, 4 + dist * 0.1);
+      want.set(b.x - dir.x * back, Math.max(2.2, b.y * 0.75 + 1.2), b.z - dir.z * back);
+      if (dist < 5) want.lerp(BAT_CAM, 1 - dist / 5);
+      // stop inside the rope and watch it land in the crowd (never end up behind the sight screen or a stand)
+      const rx = want.x, rz = want.z + 10, rr = Math.hypot(rx, rz), lim = BOUNDARY_R - 8;
+      if (rr > lim) { want.x = rx / rr * lim; want.z = rz / rr * lim - 10; }
+      look.copy(b);
     } else {
       // follow the ball from behind and above, pulling back as it climbs
       const b = this.ball.position;
@@ -1166,10 +1274,10 @@ export class Game {
       if (dist < 6) want.lerp(BAT_CAM, 1 - dist / 6);
       look.copy(b);
     }
-    const snap = this.camMode === 'follow' ? 4.5 : this.camMode === 'bat' ? 5 : 2.2;
+    const snap = this.camMode === 'follow' ? 4.5 : this.camMode === 'six' ? 6 : this.camMode === 'bat' ? 5 : this.camMode === 'replay' ? 3 : 2.2;
     const k = dt > 0 ? 1 - Math.exp(-dt * snap) : 0;
     this.camPos.lerp(want, k);
-    this.camLook.lerp(look, this.camMode === 'follow' ? 1 - Math.exp(-dt * 9) : k);
+    this.camLook.lerp(look, this.camMode === 'follow' || this.camMode === 'six' || this.camMode === 'replay' ? 1 - Math.exp(-dt * 9) : k);
     cam.position.copy(this.camPos);
     if (this.shake > 0) {
       this.shake = Math.max(0, this.shake - dt);

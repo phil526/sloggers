@@ -11,7 +11,7 @@ import { Game } from './game';
 import { UI } from './ui';
 import { DOWNSWING } from './sim/physics';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const q = new URLSearchParams(location.search);
 
 async function boot(): Promise<void> {
@@ -36,6 +36,7 @@ async function boot(): Promise<void> {
   if (assets.errors.length) console.warn('asset problems', assets.errors);
 
   const world = new World(assets);
+  world.scenery.host.renderer = renderer;
   const fx = new FX(world.scene);
   const audio = new Audio();
   const input = new Input();
