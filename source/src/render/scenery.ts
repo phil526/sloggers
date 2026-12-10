@@ -58,7 +58,8 @@ export class Scenery {
   readonly countryside = new THREE.Group();
   ground: GroundId = 'village';
   readonly skyMat: THREE.ShaderMaterial;
-  private clouds: THREE.Sprite[] = [];
+  private clouds: THREE.Object3D[] = [];
+  private cloudMat: THREE.MeshLambertMaterial | null = null;
   private cloudUniforms = { uCloud: { value: null as THREE.Texture | null }, uCloudOff: { value: new THREE.Vector2() }, uCloudK: { value: 0.22 } };
   private birds: { m: THREE.Mesh; a: number; r: number; h: number; sp: number; scatter: THREE.Vector3; flap: number }[] = [];
   private scatterT = -1;
@@ -119,12 +120,22 @@ export class Scenery {
         g.fillStyle = gr; g.fillRect(0, 0, 256, 128);
       }
     });
+    // Blender puffs (slg_props.glb), lit by the sun; painted sprites only if the models are missing
+    const cloudGeo = ['SLG_Cloud_A', 'SLG_Cloud_B', 'SLG_Cloud_C'].map(n => assets.get(n)).filter(Boolean) as THREE.BufferGeometry[];
+    if (cloudGeo.length) this.cloudMat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: false, transparent: true, emissive: 0x9aa4b4 });
     for (let i = 0; i < 14; i++) {
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTex, transparent: true, depthWrite: false, fog: false }));
       const a = hash(i + 1) * 360, r = 160 + hash(i + 9) * 220;
-      sp.position.copy(round(a, r, 70 + hash(i + 4) * 60));
-      const w = 60 + hash(i + 2) * 60; sp.scale.set(w, w * 0.45, 1);
-      this.clouds.push(sp); s.add(sp);
+      let c: THREE.Object3D;
+      if (this.cloudMat) {
+        c = new THREE.Mesh(cloudGeo[i % cloudGeo.length], this.cloudMat);
+        c.scale.setScalar(1.2 + hash(i + 2) * 1.1);
+        c.rotation.y = hash(i + 6) * Math.PI * 2;
+      } else {
+        c = new THREE.Sprite(new THREE.SpriteMaterial({ map: cloudTex, transparent: true, depthWrite: false, fog: false }));
+        const w = 60 + hash(i + 2) * 60; c.scale.set(w, w * 0.45, 1);
+      }
+      c.position.copy(round(a, r, 70 + hash(i + 4) * 60));
+      this.clouds.push(c); s.add(c);
     }
     const shadowTex = canvasTex(256, 256, g => {
       g.fillStyle = '#000'; g.fillRect(0, 0, 256, 256);
@@ -234,10 +245,28 @@ export class Scenery {
     for (const a of [-16, 6, 34]) add(this.mesh('SLG_BeachHuts', round(a, BOUNDARY_R + 50), 1.1));
     const boat = add(this.mesh('SLG_Boat', round(-6, BOUNDARY_R + 110), 2.4, false));
     if (boat) this.boats.push(boat);
+    // white cliffs either side of the bay, rocks in the shallows, sailing boats out at sea
+    for (const [a, r, sc] of [[-52, BOUNDARY_R + 150, 1.6], [58, BOUNDARY_R + 165, 1.8]] as const) add(this.mesh('SLG_Cliff', round(a, r), sc));
+    for (const [a, r] of [[-24, BOUNDARY_R + 74], [40, BOUNDARY_R + 80], [12, BOUNDARY_R + 96]] as const) add(this.mesh('SLG_Rocks', round(a, r), 1.2));
+    for (const [a, r] of [[-20, BOUNDARY_R + 140], [16, BOUNDARY_R + 190], [44, BOUNDARY_R + 128]] as const) {
+      const sb = add(this.mesh('SLG_Sailboat', round(a, r), 2.2, false));
+      if (sb) this.boats.push(sb);
+    }
   }
 
   private buildStadium(): void {
     const g = this.groups.stadium;
+    // the outer bowl closes the stadium in; city towers rise beyond it with their windows lit
+    const bowl = this.mesh('SLG_Bowl', new THREE.Vector3(FIELD_CENTRE.x, 0, FIELD_CENTRE.z), 1, false);
+    if (bowl) { bowl.castShadow = false; g.add(bowl); }
+    const winMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false });
+    for (const [a, r, n] of [[-30, 230, 'A'], [20, 260, 'B'], [70, 240, 'A'], [140, 250, 'B'], [-150, 235, 'A'], [-95, 255, 'B'], [110, 265, 'A'], [-60, 270, 'B']] as const) {
+      const c = this.mesh(`SLG_City_${n}`, round(a, r), 1.4);
+      if (!c) continue;
+      c.castShadow = false; g.add(c);
+      const lg = this.assets.get(`SLG_CityLights_${n}`);
+      if (lg) { const l = new THREE.Mesh(lg, winMat); l.position.copy(c.position); l.rotation.copy(c.rotation); l.scale.copy(c.scale); g.add(l); }
+    }
     // stands all round behind the boards, leaving gaps where the pavilion, scoreboard, tent and car park are
     for (let a = -180; a < 180; a += 15) {
       if ((a > -80 && a < -40) || (a > -120 && a < -96) || (a > 36 && a < 62) || (a > 74 && a < 126) || Math.abs(a) < 8) continue;
@@ -293,8 +322,20 @@ export class Scenery {
   /** Strings of bunting along the pavilion front and round the tea tent. */
   private buildBunting(): void {
     const cols = [0xe4002b, 0xffffff, 0x1f3a7a, 0xffc526, 0x1e8e4a];
+    const buntGeo = this.assets.get('SLG_Bunting');
     const line = (a0: number, a1: number, r: number, h: number) => {
       const p0 = round(a0, r, h), p1 = round(a1, r, h);
+      if (buntGeo) {
+        const m = new THREE.Mesh(buntGeo, this.host.mat);
+        m.scale.set(p0.distanceTo(p1) / 8, 1, 1);
+        const piv = new THREE.Group();
+        piv.position.copy(p0).lerp(p1, 0.5);
+        piv.rotation.y = Math.atan2(-(p1.z - p0.z), p1.x - p0.x);
+        piv.add(m);
+        this.host.scene.add(piv);
+        this.bunting.push({ o: m, seed: a0 });
+        return;
+      }
       const geo = new THREE.BufferGeometry();
       const pos: number[] = [], col: number[] = [];
       const n = Math.max(6, Math.round(p0.distanceTo(p1) / 0.8));
@@ -436,8 +477,11 @@ export class Scenery {
     const fog = this.host.scene.fog as THREE.Fog;
     mixHex(A.fog, B.fog, k, fog.color);
     if (this.host.renderer) this.host.renderer.toneMappingExposure = L.exposure;
-    for (const c of this.clouds) {
-      const m = c.material as THREE.SpriteMaterial;
+    if (this.cloudMat) {
+      this.cloudMat.opacity = Math.min(1, 1.05 * L.clouds + 0.15);
+      this.cloudMat.emissive.copy(sun.color).lerp(new THREE.Color(0xffffff), 0.35).multiplyScalar(L.night > 0.5 ? 0.12 : 0.42);
+    } else for (const c of this.clouds) {
+      const m = (c as THREE.Sprite).material;
       m.opacity = 0.9 * L.clouds;
       m.color.copy(sun.color).lerp(new THREE.Color(0xffffff), 0.5).multiplyScalar(L.night > 0.5 ? 0.35 : 1);
     }

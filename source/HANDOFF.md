@@ -29,3 +29,7 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
 - Seaside hides countryside trees/hills within 56 degrees of the view past the bowler so the sea shows.
 - World: crowd flags, `wave()` on combo 4+, `crowdCatch()` on sixes, split-flap scoreboard (`drawScore`), worn run-up and footmarks. FX: `leaves`, `chalk`. Cast: `blobShadow`.
 - Game: six-cam (`camMode 'six'`, slow-mo 0.6 while flying, held inside the rope, `.ui.sixcam` blur edges), best-shot replay before results (`startReplay`, skip with any swing).
+
+## 0.4.0 (10 Dec 2026): background props as Blender models
+- `tools/blender/make_props.py` -> `assets/models/slg_props.glb` (checker, then pack): boundary boards `SLG_Board_0..3` (made-up sponsors), `SLG_Rope` (full ring, placed at FIELD_CENTRE), hills `SLG_Hill_A..C` (fields, hedgerows, copses, farm; world.ts scales y by 0.5), clouds `SLG_Cloud_A..C` (scenery `cloudMat`, emissive tinted by the sun), `SLG_FanFlag_0..4`, `SLG_Bunting` (scaled along X per line), stadium `SLG_Bowl` + `SLG_City_A/B` with `SLG_CityLights_A/B` drawn unlit, seaside `SLG_Cliff`, `SLG_Rocks`, `SLG_Sailboat`.
+- Every one keeps its old code-built version as a fallback if the model is missing.
