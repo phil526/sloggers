@@ -204,3 +204,59 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1e6b2e; tou
   .screen.results h2 { width: 100%; text-align: center; }
   .screen.results .menu { width: 240px; }
 }
+
+/* ---------- 0.2.0: shot chooser and power meter, run calls, last-ball drama, missions, shop, footwork buttons */
+.shotinfo { position: absolute; left: max(12px, env(safe-area-inset-left)); top: calc(max(10px, env(safe-area-inset-top)) + 118px); opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+.shotinfo.on { opacity: 1; }
+.ui.in-menu .shotinfo { display: none; }
+.sh-label { display: inline-block; padding: 3px 10px; border-radius: 9px; background: rgba(6, 26, 12, 0.75); font-size: 12px; font-weight: 900; letter-spacing: 0.08em; color: var(--cream); }
+.power { position: relative; margin-top: 5px; width: 120px; height: 14px; border-radius: 7px; background: rgba(0, 0, 0, 0.45); border: 2px solid rgba(255, 255, 255, 0.7); overflow: hidden; }
+.power i { position: absolute; left: 0; top: 0; bottom: 0; background: linear-gradient(90deg, #ffd84a, #ff7a1a, #e4002b); }
+.power span { position: relative; display: block; text-align: center; font-size: 9px; font-weight: 900; line-height: 14px; letter-spacing: 0.12em; color: #fff; text-shadow: 0 1px 0 #000; }
+.power.max { box-shadow: 0 0 10px #ff7a1a; animation: pulse 0.25s infinite alternate; }
+.tv .shotinfo { left: 5vw; top: calc(4vh + 124px); }
+.runcall { position: absolute; left: 50%; bottom: 26%; transform: translateX(-50%); padding: 8px 18px; border-radius: 14px; background: linear-gradient(#49d86a, #1e8a3a); border: 3px solid var(--navy); color: #fff; font-size: clamp(16px, 3.6vw, 24px); font-weight: 900; font-style: italic; white-space: nowrap; opacity: 0; pointer-events: none; text-shadow: 0 2px 0 var(--navy); }
+.runcall.on { opacity: 1; animation: pulse 0.4s infinite alternate; }
+.dramabar { position: absolute; left: 50%; top: calc(max(10px, env(safe-area-inset-top)) + 64px); transform: translateX(-50%); padding: 4px 16px; border-radius: 10px; background: var(--red); border: 3px solid var(--gold); font-size: clamp(16px, 3.6vw, 24px); font-weight: 900; font-style: italic; white-space: nowrap; display: none; pointer-events: none; animation: pulse 0.6s infinite alternate; }
+.ui.drama .dramabar { display: block; }
+.ui.in-menu .dramabar { display: none !important; }
+.ui.drama::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 55%, rgba(40, 0, 0, 0.55) 100%); }
+.ui.in-menu.drama::before { display: none; }
+.missionpop { position: absolute; left: 50%; top: 64%; transform: translateX(-50%); opacity: 0; padding: 6px 16px; border-radius: 12px; background: var(--navy); border: 3px solid var(--gold); color: var(--gold); font-size: clamp(13px, 3vw, 18px); font-weight: 900; white-space: nowrap; pointer-events: none; }
+.missionpop.show { animation: rise 2.6s ease-out forwards; }
+.hud .vs .angry { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 6px; background: var(--red); color: #fff; font-size: 11px; animation: pulse 0.3s infinite alternate; }
+.card-stars, .missions i { font-style: normal; }
+.card-stars i { font-style: normal; font-size: 20px; color: rgba(255, 255, 255, 0.25); margin: 0 1px; }
+.card-stars i.on { color: var(--gold); text-shadow: 0 2px 0 var(--navy); }
+.missions { width: min(460px, 92vw); box-sizing: border-box; padding: 8px 14px; border-radius: 14px; background: rgba(6, 26, 12, 0.8); border: 2px solid rgba(255, 246, 223, 0.5); }
+.missions .m-head { font-size: 11px; font-weight: 900; letter-spacing: 0.12em; color: var(--gold); margin-bottom: 4px; }
+.missions .m { font-size: 14px; font-weight: 700; padding: 2px 0; color: rgba(255, 255, 255, 0.75); }
+.missions .m i { margin-right: 8px; color: rgba(255, 255, 255, 0.3); }
+.missions .m.ever i { color: rgba(255, 197, 38, 0.55); }
+.missions .m.done { color: #fff; }
+.missions .m.done i { color: var(--gold); }
+.ic-missions { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; font-size: 12.5px; font-weight: 700; color: var(--gold); }
+.howto-panel { width: min(620px, 94vw); }
+.howto-panel p { font-size: 14px; line-height: 1.38; }
+.t-fire { color: #ff7a2a; font-weight: 900; } .t-red { color: #ff4a6a; font-weight: 900; } .t-yel { color: #ffe030; font-weight: 900; } .t-blue { color: #5ad4ff; font-weight: 900; } .t-purp { color: #c48bff; font-weight: 900; } .t-moon { color: #fff; font-weight: 900; } .t-grn { color: #6cf08a; font-weight: 900; }
+.shop-list { width: min(560px, 94vw); gap: 6px; }
+.shop-head { font-size: 12px; font-weight: 900; letter-spacing: 0.14em; color: var(--gold); margin-top: 4px; }
+.shop-item { display: grid; grid-template-columns: 1fr auto; grid-template-rows: auto auto; column-gap: 12px; text-align: left; padding: 8px 12px; border-radius: 12px; border: 2px solid transparent; background: rgba(255, 255, 255, 0.07); color: #fff; font-family: inherit; cursor: pointer; }
+.shop-item .si-name { font-size: 16px; font-weight: 900; font-style: italic; }
+.shop-item .si-blurb { grid-row: 2; font-size: 12.5px; font-weight: 600; opacity: 0.85; }
+.shop-item .si-right { grid-row: 1 / 3; grid-column: 2; align-self: center; display: flex; align-items: center; gap: 5px; font-weight: 900; font-size: 15px; color: var(--gold); }
+.shop-item.own .si-right { color: #9fe8ff; }
+.shop-item.on { background: rgba(255, 197, 38, 0.18); }
+.shop-item.on .si-right { color: #6cf08a; }
+.shop-item.focus { border-color: var(--gold); background: rgba(255, 197, 38, 0.15); }
+/* touch: D-pad up/down live now, two footwork buttons above the stick */
+.dpad-cross .arm.u, .dpad-cross .arm.d { opacity: 1; }
+.dpad-cross .arm.u i { border-bottom: 12px solid rgba(255, 255, 255, 0.8); margin-top: -6px; }
+.dpad-cross .arm.d i { border-top: 12px solid rgba(255, 255, 255, 0.8); margin-top: 6px; }
+.sbtn { position: absolute; left: max(18px, env(safe-area-inset-left)); bottom: calc(max(22px, env(safe-area-inset-bottom)) + 168px); width: 80px; height: 44px; border-radius: 14px; white-space: nowrap; padding: 0; border: 3px solid rgba(255, 255, 255, 0.6); background: rgba(255, 255, 255, 0.14); color: #fff; font-family: inherit; font-size: 12px; font-weight: 900; font-style: italic; pointer-events: auto; touch-action: none; }
+.sbtn.back { left: calc(max(18px, env(safe-area-inset-left)) + 88px); }
+.sbtn.down { background: rgba(255, 197, 38, 0.45); transform: translateY(2px); }
+@media (max-height: 460px) { .sbtn { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 156px); height: 36px; } .shotinfo { top: calc(max(10px, env(safe-area-inset-top)) + 100px); } }
+/* long screens scroll from the top (centring would hide their tops) */
+.screen.howto, .screen.shop { justify-content: flex-start; }
+.screen.howto > :last-child, .screen.shop > :last-child { margin-bottom: 8px; flex-shrink: 0; }

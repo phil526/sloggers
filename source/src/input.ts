@@ -3,11 +3,15 @@
 // handling: the controller can arrive as "Gamepad..." keys, and B is the browser's Back button.
 
 export type PadNav = 'up' | 'down' | 'left' | 'right' | 'accept' | 'back';
-export type Action = 'left' | 'right' | 'swing' | 'slog' | 'pause';
+export type Action = 'left' | 'right' | 'up' | 'down' | 'stepIn' | 'stepBack' | 'swing' | 'slog' | 'pause';
 
 export const ACTIONS: { id: Action; label: string }[] = [
   { id: 'left', label: 'Aim leg side (left)' },
   { id: 'right', label: 'Aim off side (right)' },
+  { id: 'up', label: 'Lofted shot (hold)' },
+  { id: 'down', label: 'Along the ground / scoop (hold)' },
+  { id: 'stepIn', label: 'Step down the pitch' },
+  { id: 'stepBack', label: 'Rock back' },
   { id: 'swing', label: 'Swing (safe drive)' },
   { id: 'slog', label: 'Slog (big hit, risky)' },
   { id: 'pause', label: 'Pause' },
@@ -17,6 +21,10 @@ export type Bindings = Record<Action, string[]>;
 export const DEFAULT_BINDINGS: Bindings = {
   left: ['KeyA', 'ArrowLeft'],
   right: ['KeyD', 'ArrowRight'],
+  up: ['KeyW', 'ArrowUp'],
+  down: ['KeyS', 'ArrowDown'],
+  stepIn: ['KeyE'],
+  stepBack: ['KeyQ'],
   swing: ['Space', 'KeyJ'],
   slog: ['KeyK', 'KeyL', 'ShiftLeft', 'ShiftRight'],
   pause: ['Escape', 'KeyP'],
@@ -45,14 +53,17 @@ export class Input {
   onDevice: () => void = () => {};
   captureKey: ((code: string) => void) | null = null;
   padActive = false; padSeen = false; touchSeen = false;
-  /** Touch aim from the on-screen stick or D-pad, -1..1. */
+  /** Touch aim from the on-screen stick or D-pad, -1..1 (x across, y up). */
   touchAim = 0;
+  touchVert = 0;
   vibrate = true;
 
   private held = new Set<string>();
-  private edge = { swing: false, slog: false };
+  private edge = { swing: false, slog: false, slogUp: false, stepIn: false, stepBack: false };
+  /** SLOG is being held (keyboard, controller or touch): the power charge. */
+  private slogSrc = new Set<string>();
   private padWas: boolean[] = [];
-  private padAim = 0;
+  private padAim = 0; private padVert = 0;
   private padDir = { left: false, right: false, up: false, down: false };
   private rep = { dir: '' as PadNav | '', at: 0, polls: 0 };
   private keyAt = -1e9; private padAt = -1e9;
@@ -60,8 +71,12 @@ export class Input {
 
   constructor() {
     window.addEventListener('keydown', e => this.keyDown(e));
-    window.addEventListener('keyup', e => { this.held.delete(e.code); this.held.delete(e.key); });
-    window.addEventListener('blur', () => { this.held.clear(); this.touchAim = 0; });
+    window.addEventListener('keyup', e => {
+      this.held.delete(e.code); this.held.delete(e.key);
+      if (e.key && e.key.startsWith('Gamepad')) { if (e.key === 'GamepadX' || e.key === 'GamepadRightTrigger') this.slogHold('padkey', false); return; }
+      if (this.bindings.slog.includes(e.code)) this.slogHold('k:' + e.code, false);
+    });
+    window.addEventListener('blur', () => { this.held.clear(); this.touchAim = 0; this.touchVert = 0; for (const k of [...this.slogSrc]) this.slogHold(k, false); });
     window.addEventListener('pointerdown', e => { this.onGesture(); if (e.pointerType === 'touch') this.touchSeen = true; this.notPad(); }, { capture: true });
     window.addEventListener('mousemove', e => { if (!this.padActive) return; this.mouseTravel += Math.abs(e.movementX) + Math.abs(e.movementY); if (this.mouseTravel > 24) { this.mouseTravel = 0; this.notPad(); } });
     if (IS_XBOX) {
@@ -100,8 +115,21 @@ export class Input {
     if (a === 'pause') { this.onPause(); return; }
     if (!this.enabled) return;
     if (a === 'swing') this.edge.swing = true;
-    if (a === 'slog') this.edge.slog = true;
+    if (a === 'slog') this.slogHold('k:' + e.code, true);
+    if (a === 'stepIn') this.edge.stepIn = true;
+    if (a === 'stepBack') this.edge.stepBack = true;
   }
+
+  /** SLOG goes down on the first source and comes up when the last one lets go. */
+  private slogHold(src: string, down: boolean): void {
+    const was = this.slogSrc.size > 0;
+    if (down) { if (!this.enabled) return; this.slogSrc.add(src); } else this.slogSrc.delete(src);
+    const now = this.slogSrc.size > 0;
+    if (now && !was) this.edge.slog = true;
+    if (!now && was) this.edge.slogUp = true;
+  }
+
+  get slogHeld(): boolean { return this.slogSrc.size > 0; }
 
   private gamepadKey(key: string, repeat: boolean): void {
     this.padAt = performance.now();
@@ -109,10 +137,12 @@ export class Input {
     const map: Record<string, string> = { GamepadDPadLeft: 'left', GamepadDPadRight: 'right', GamepadDPadUp: 'up', GamepadDPadDown: 'down', GamepadLeftThumbstickLeft: 'left', GamepadLeftThumbstickRight: 'right', GamepadLeftThumbstickUp: 'up', GamepadLeftThumbstickDown: 'down' };
     const dir = map[key];
     if (this.enabled) {
-      if (dir === 'left' || dir === 'right') { this.held.add('pad-' + dir); setTimeout(() => this.held.delete('pad-' + dir), 260); }
+      if (dir) { this.held.add('pad-' + dir); setTimeout(() => this.held.delete('pad-' + dir), 260); }
       if (repeat) return;
       if (key === 'GamepadA') this.edge.swing = true;
-      else if (key === 'GamepadX' || key === 'GamepadRightTrigger' || key === 'GamepadRightShoulder') this.edge.slog = true;
+      else if (key === 'GamepadX' || key === 'GamepadRightTrigger') this.slogHold('padkey', true);
+      else if (key === 'GamepadRightShoulder') this.edge.stepIn = true;
+      else if (key === 'GamepadLeftShoulder') this.edge.stepBack = true;
       else if (key === 'GamepadMenu' || key === 'GamepadY') this.onPause();
       return;
     }
@@ -124,7 +154,9 @@ export class Input {
   }
 
   // ---- on-screen buttons
-  press(a: 'swing' | 'slog'): void { this.onGesture(); if (this.enabled) this.edge[a] = true; }
+  press(a: 'swing' | 'stepIn' | 'stepBack'): void { this.onGesture(); if (this.enabled) this.edge[a] = true; }
+  /** The on-screen SLOG button (and the test bot): hold to charge, let go to hit. */
+  touchSlog(down: boolean): void { this.onGesture(); this.slogHold('touch', down); }
 
   private firstPad(): Gamepad | null {
     let pads: (Gamepad | null)[] = [];
@@ -144,13 +176,14 @@ export class Input {
   /** Read the controller once a frame. */
   poll(now: number): void {
     const pad = this.firstPad();
-    if (!pad) { this.padAim = 0; this.padWas.length = 0; return; }
+    if (!pad) { this.padAim = 0; this.padVert = 0; if (this.slogSrc.has('pad')) this.slogHold('pad', false); this.padWas.length = 0; return; }
     const down = (i: number) => { const b = pad.buttons[i]; return !!b && (b.pressed || b.value > 0.5); };
     const was = this.padWas;
     const hit = (i: number) => down(i) && !was[i];
     const ax = pad.axes[0] ?? 0, ay = pad.axes[1] ?? 0;
     const dz = (v: number) => Math.abs(v) < 0.22 ? 0 : (v - Math.sign(v) * 0.22) / 0.78;
     this.padAim = Math.max(-1, Math.min(1, dz(ax) + (down(PAD.right) ? 1 : 0) - (down(PAD.left) ? 1 : 0)));
+    this.padVert = Math.max(-1, Math.min(1, -dz(ay) + (down(PAD.up) ? 1 : 0) - (down(PAD.down) ? 1 : 0)));
     const lean = (v: number, h: boolean) => v > (h ? 0.35 : 0.6);
     const d = this.padDir;
     const next = { left: down(PAD.left) || lean(-ax, d.left), right: down(PAD.right) || lean(ax, d.right), up: down(PAD.up) || lean(-ay, d.up), down: down(PAD.down) || lean(ay, d.down) };
@@ -165,7 +198,10 @@ export class Input {
         if (hit(PAD.b)) { act(); const fn = this.captureKey; this.captureKey = null; fn('Escape'); }
       } else if (this.enabled) {
         if (hit(PAD.a)) { this.edge.swing = true; act(); }
-        if (hit(PAD.x) || hit(PAD.rt) || hit(PAD.rb)) { this.edge.slog = true; act(); }
+        const slogDown = down(PAD.x) || down(PAD.rt);
+        if (slogDown !== this.slogSrc.has('pad')) { this.slogHold('pad', slogDown); act(); }
+        if (hit(PAD.rb)) { this.edge.stepIn = true; act(); }
+        if (hit(PAD.lb)) { this.edge.stepBack = true; act(); }
         if (hit(PAD.menu) || hit(PAD.y) || (down(PAD.ls) && down(PAD.rs) && (hit(PAD.ls) || hit(PAD.rs)))) { act(); this.onPause(); }
       } else {
         let go: PadNav | '' = '';
@@ -198,9 +234,28 @@ export class Input {
     return k;
   }
 
-  take(): { swing: boolean; slog: boolean } {
+  /** Up (+1, lofted) or down (-1, along the ground / scoop). */
+  vert(): number {
+    let k = 0;
+    for (const c of this.bindings.up) if (this.held.has(c)) k += 1;
+    for (const c of this.bindings.down) if (this.held.has(c)) k -= 1;
+    if (this.held.has('pad-up')) k += 1;
+    if (this.held.has('pad-down')) k -= 1;
+    k = Math.max(-1, Math.min(1, k));
+    if (Math.abs(this.padVert) > Math.abs(k)) k = this.padVert;
+    if (Math.abs(this.touchVert) > Math.abs(k)) k = this.touchVert;
+    return k;
+  }
+
+  take(): Press {
     const r = { ...this.edge };
-    this.edge.swing = this.edge.slog = false;
+    this.edge.swing = this.edge.slog = this.edge.slogUp = this.edge.stepIn = this.edge.stepBack = false;
     return r;
   }
+
+  /** Forget a held SLOG (between balls, so a charge never carries over). */
+  dropSlog(): void { this.slogSrc.clear(); this.edge.slog = this.edge.slogUp = false; }
 }
+
+export interface Press { swing: boolean; slog: boolean; slogUp: boolean; stepIn: boolean; stepBack: boolean }
+

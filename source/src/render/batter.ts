@@ -34,17 +34,37 @@ export const KEYS = {
   leave: key([-0.02, 1.42, 0.2], [0.12, 0.92, 0.36], -0.2, 0.05, 0.4, 0.05),
   followDrive: key([-0.18, 1.5, -0.38], [0.12, 0.74, 0.62], 0.55, 0.1, 1, 0.12),
   followSlog: key([-0.42, 1.3, 0.04], [-0.55, 0.5, 0.68], 1.15, 0.0, -1, 0.1),
+  windup: key([0.22, 1.32, 0.34], [0.35, 0.8, 0.5], -0.55, 0.18, -0.15, 0.16),
+  followLoft: key([-0.12, 1.75, -0.2], [0.1, 0.9, 0.42], 0.6, -0.05, 1, 0.08),
+  followGround: key([-0.1, 1.05, -0.62], [0.12, -0.2, -0.97], 0.35, 0.45, 1, 0.22),
+  followScoop: key([0.05, 1.25, 0.3], [0.2, 0.85, 0.5], 0.0, 0.25, 0.3, 0.42),
   raise: key([-0.05, 1.78, -0.1], [0.05, 1, 0.15], 0.3, -0.1, 0, 0),
   slump: key([0.22, 0.62, 0.0], [0.25, -0.92, 0.3], 0.0, 0.55, 0, 0.04),
 };
 
-/** The bat at the moment it meets the ball at `C` (world). */
-export function contactKey(C: THREE.Vector3, shot: 'drive' | 'slog' | 'super', aim: number): Key {
-  const drive = shot === 'drive';
-  const D = drive ? n3(0.06 + aim * 0.18, -0.95, 0.16) : n3(0.82, -0.36 - 0.18 * (aim + 1) / 2, 0.12 - 0.25 * aim);
-  const G = C.clone().sub(BAT_SPOT).addScaledVector(D, -SWEET);
-  const face = drive ? n3(aim * 0.6, 0, -1) : n3(-0.7 + aim * 0.5, 0.15, -0.7);
-  return { G, D, face, twist: drive ? 0.12 : 0.55, lean: drive ? 0.38 : 0.18, stride: drive ? 1 : -0.6, crouch: drive ? 0.16 : 0.1 };
+export type SwingShot = 'drive' | 'loft' | 'ground' | 'slog' | 'scoop' | 'super';
+
+/** The bat at the moment it meets the ball at `C` (world), with the batter standing at `spot`. */
+export function contactKey(C: THREE.Vector3, shot: SwingShot, aim: number, spot = BAT_SPOT): Key {
+  let D: THREE.Vector3, face: THREE.Vector3, twist: number, lean: number, stride: number, crouch: number;
+  if (shot === 'drive' || shot === 'ground' || shot === 'loft') {
+    // straight bat; along the ground the face is closed over the ball, lofted it opens up
+    const tilt = shot === 'ground' ? 0.22 : shot === 'loft' ? -0.12 : 0;
+    D = n3(0.06 + aim * 0.18, -0.95, 0.16 + tilt);
+    face = n3(aim * 0.6, shot === 'loft' ? 0.35 : shot === 'ground' ? -0.3 : 0, -1);
+    twist = 0.12; lean = shot === 'ground' ? 0.5 : shot === 'loft' ? 0.26 : 0.38; stride = 1; crouch = shot === 'ground' ? 0.22 : 0.16;
+  } else if (shot === 'scoop') {
+    // down on one knee, the bat flat under the ball, flicking it over the keeper
+    D = n3(0.75, -0.25, -0.6);
+    face = n3(0, 0.85, 0.5);
+    twist = -0.1; lean = 0.42; stride = 0.5; crouch = 0.4;
+  } else {
+    D = n3(0.82, -0.36 - 0.18 * (aim + 1) / 2, 0.12 - 0.25 * aim);
+    face = n3(-0.7 + aim * 0.5, 0.15, -0.7);
+    twist = 0.55; lean = 0.18; stride = -0.6; crouch = 0.1;
+  }
+  const G = C.clone().sub(spot).addScaledVector(D, -SWEET);
+  return { G, D, face, twist, lean, stride, crouch };
 }
 
 function blend(a: Key, b: Key, k: number, out: Key): Key {
@@ -90,6 +110,10 @@ export class BatterRig {
   bounce = 0;                                 // a little hop (celebrating)
   private time = 0;
   readonly height: number;
+  /** Where the batter stands now (footwork moves it), and where they are heading. */
+  readonly spot = BAT_SPOT.clone();
+  private spotTo = BAT_SPOT.clone();
+  private shuffle = 0;
 
   constructor(assets: Assets, mat: THREE.Material) {
     const set = assets.person('SLG_Batter');
@@ -116,6 +140,7 @@ export class BatterRig {
   }
 
   place(): void {
+    this.spot.copy(BAT_SPOT); this.spotTo.copy(BAT_SPOT);
     this.group.position.copy(BAT_SPOT);
     this.group.rotation.set(0, BAT_YAW, 0);
     this.run.on = false;
@@ -135,11 +160,14 @@ export class BatterRig {
     return this;
   }
 
+  /** Footwork: shuffle to a new spot (world offset along the pitch from the usual one). */
+  step(dz: number): void { this.spotTo.copy(BAT_SPOT); this.spotTo.z += dz; }
+
   /** Swing so the bat meets the ball at `C` exactly `inT` seconds from now, then follow through. */
-  swing(C: THREE.Vector3, shot: 'drive' | 'slog' | 'super', aim: number, inT: number): void {
-    const hit = contactKey(C, shot, aim);
+  swing(C: THREE.Vector3, shot: SwingShot, aim: number, inT: number): void {
+    const hit = contactKey(C, shot, aim, this.spotTo);
     this.go(hit, Math.max(0.05, inT), 'in');
-    const follow = shot === 'drive' ? KEYS.followDrive : KEYS.followSlog;
+    const follow = shot === 'drive' ? KEYS.followDrive : shot === 'loft' ? KEYS.followLoft : shot === 'ground' ? KEYS.followGround : shot === 'scoop' ? KEYS.followScoop : KEYS.followSlog;
     this.then(follow, 0.26, 'out', 0.7);
   }
 
@@ -155,12 +183,19 @@ export class BatterRig {
     }
     const e = this.curve === 'in' ? easeIn(k) : this.curve === 'out' ? easeOut(k) : ease(k);
     blend(this.from, this.to, e, this.now);
+    if (!this.run.on) {
+      // a quick shuffle (a skip down the pitch takes about a fifth of a second)
+      const d = this.spotTo.z - this.spot.z;
+      this.spot.z += Math.sign(d) * Math.min(Math.abs(d), dt * 5);
+      this.shuffle = Math.abs(d) > 0.01 ? Math.min(1, this.shuffle + dt * 12) : Math.max(0, this.shuffle - dt * 10);
+      this.group.position.copy(this.spot);
+    }
     if (this.run.on) this.poseRun(dt); else this.poseBat();
   }
 
   /** Where the middle of the bat is now (world). */
   sweetSpot(out = new THREE.Vector3()): THREE.Vector3 {
-    return out.copy(BAT_SPOT).add(this.now.G).addScaledVector(this.now.D, SWEET);
+    return out.copy(this.spot).add(this.now.G).addScaledVector(this.now.D, SWEET);
   }
 
   // ---------------------------------------------------------------- posing
@@ -191,7 +226,7 @@ export class BatterRig {
     const D = this.toLocal(K.D, new THREE.Vector3()).normalize();
     const F = this.toLocal(K.face, new THREE.Vector3()).normalize();
     this.placeBat(G, D, F);
-    const hop = this.bounce > 0 ? Math.abs(Math.sin(this.time * 9)) * 0.12 * this.bounce : 0;
+    const hop = (this.bounce > 0 ? Math.abs(Math.sin(this.time * 9)) * 0.12 * this.bounce : 0) + this.shuffle * 0.07;
     const topHand = G.clone().addScaledVector(D, -0.1);
     const lowHand = G.clone().addScaledVector(D, 0.02);
     const toBowler = new THREE.Vector3(-0.866, 0, -0.5);
