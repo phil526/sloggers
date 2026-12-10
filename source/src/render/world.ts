@@ -6,9 +6,10 @@ import * as THREE from 'three';
 import type { Assets } from './assets';
 import { Person, partMaterial } from './people';
 import { BOUNDARY_R, FIELD_CENTRE } from '../sim/physics';
+import { Scenery, type GroundId } from './scenery';
 
 export interface Target {
-  id: 'pavilion' | 'scoreboard' | 'car' | 'marquee' | 'blimp' | 'sightscreen';
+  id: 'pavilion' | 'scoreboard' | 'car' | 'marquee' | 'blimp' | 'sightscreen' | 'icevan';
   /** Bounding box in world space (the blimp's is updated as it flies). */
   box: THREE.Box3;
   obj: THREE.Object3D;
@@ -17,6 +18,7 @@ export interface Target {
 }
 
 const deg = Math.PI / 180;
+const FLAG_COLOURS = [0xe4002b, 0x1f3a7a, 0xffc526, 0x1e8e4a, 0xff7db8];
 
 /** A point on the field: angle from straight (degrees, + off side) and distance from the batter. */
 export function polar(a: number, d: number, y = 0): THREE.Vector3 { return new THREE.Vector3(Math.sin(a * deg) * d, y, -Math.cos(a * deg) * d); }
@@ -37,7 +39,11 @@ export class World {
   readonly scene = new THREE.Scene();
   readonly sun = new THREE.DirectionalLight(0xfff1d6, 2.6);
   readonly targets: Target[] = [];
-  readonly crowd: { p: Person; seed: number; base: THREE.Vector3 }[] = [];
+  readonly crowd: { p: Person; seed: number; base: THREE.Vector3; angle: number; flag: THREE.Object3D | null; catchT: number }[] = [];
+  readonly hemi = new THREE.HemisphereLight(0xcfe8ff, 0x5a7a3a, 1.25);
+  readonly grassMats: THREE.Material[] = [];
+  scenery!: Scenery;
+  private waveT = -1;
   readonly stumps: THREE.Mesh[] = [];        // batter's end: off, middle, leg
   readonly bails: THREE.Mesh[] = [];
   readonly farStumps: THREE.Object3D = new THREE.Group();
@@ -57,18 +63,9 @@ export class World {
 
   constructor(private assets: Assets) {
     const s = this.scene;
-    // sky: a big sphere with a gradient, warm at the horizon
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(600, 32, 16), new THREE.MeshBasicMaterial({
-      side: THREE.BackSide, depthWrite: false,
-      map: canvasTexture(16, 256, g => {
-        const gr = g.createLinearGradient(0, 0, 0, 256);
-        gr.addColorStop(0, '#2f7fd8'); gr.addColorStop(0.38, '#62aef0'); gr.addColorStop(0.5, '#cfe6f6'); gr.addColorStop(0.52, '#e8f0e0'); gr.addColorStop(1, '#6a8f4a');
-        g.fillStyle = gr; g.fillRect(0, 0, 16, 256);
-      }),
-    }));
-    s.add(sky);
-    s.fog = new THREE.Fog(0xcfe3f0, 140, 420);
-    s.add(new THREE.HemisphereLight(0xcfe8ff, 0x5a7a3a, 1.25));
+    // (the sky dome, clouds and the light through the day live in scenery.ts)
+    s.fog = new THREE.Fog(0xcfe3f0, 120, 400);
+    s.add(this.hemi);
     this.sun.position.set(-40, 70, 30);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -94,7 +91,17 @@ export class World {
     s.add(this.bounceMark);
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.36, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false }));
     s.add(this.ring);
+    this.scenery = new Scenery({ scene: s, sun: this.sun, hemi: this.hemi, mat: this.mat, grassMats: this.grassMats }, assets);
+    for (const t of this.treeList) this.scenery.addTree(t.m, t.s);
+    for (const o of this.farThings) { o.removeFromParent(); this.scenery.countryside.add(o); }
+    const van = this.scenery.iceVan;
+    if (van) this.targets.push({ id: 'icevan', box: new THREE.Box3().setFromObject(van), obj: van, label: 'ICE-CREAM VAN', hits: 0 });
   }
+
+  private treeList: { m: THREE.Object3D; s: number }[] = [];
+  private farThings: THREE.Object3D[] = [];
+
+  setGround(id: GroundId): void { this.scenery.setGround(id); }
 
   private mesh(name: string, at?: THREE.Vector3, rotY = 0, scale = 1): THREE.Mesh | null {
     const g = this.assets.get(name);
@@ -116,10 +123,12 @@ export class World {
     });
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(10, 10);
     const grass = new THREE.Mesh(new THREE.CircleGeometry(BOUNDARY_R + 6, 96), new THREE.MeshLambertMaterial({ map: tex }));
+    this.grassMats.push(grass.material);
     grass.rotation.x = -Math.PI / 2; grass.position.set(FIELD_CENTRE.x, 0, FIELD_CENTRE.z);
     grass.receiveShadow = true;
     this.scene.add(grass);
     const outer = new THREE.Mesh(new THREE.RingGeometry(BOUNDARY_R + 5.9, 400, 96), new THREE.MeshLambertMaterial({ color: 0x4f8f33 }));
+    this.grassMats.push(outer.material);
     outer.rotation.x = -Math.PI / 2; outer.position.set(FIELD_CENTRE.x, -0.01, FIELD_CENTRE.z);
     outer.receiveShadow = true;
     this.scene.add(outer);
@@ -137,6 +146,14 @@ export class World {
       for (let i = 0; i < 5000; i++) { g.fillStyle = Math.random() < 0.5 ? 'rgba(150,120,60,0.15)' : 'rgba(255,250,210,0.18)'; g.fillRect(Math.random() * 128, Math.random() * 1024, 2, 3); }
       // worn patches where bowlers land and batters stand
       for (const y of [70, 954]) { const gr = g.createRadialGradient(64, y, 4, 64, y, 60); gr.addColorStop(0, 'rgba(160,120,70,0.55)'); gr.addColorStop(1, 'rgba(160,120,70,0)'); g.fillStyle = gr; g.fillRect(0, y - 60, 128, 120); }
+      // bowlers' footmarks outside the off stump at the far end, and the batter's guard marks
+      for (let i = 0; i < 26; i++) {
+        const x = 78 + Math.random() * 30, y = 70 + Math.random() * 120;
+        g.fillStyle = `rgba(120,85,45,${0.25 + Math.random() * 0.3})`;
+        g.beginPath(); g.ellipse(x, y, 4 + Math.random() * 3, 7 + Math.random() * 4, Math.random() - 0.5, 0, Math.PI * 2); g.fill();
+      }
+      for (let i = 0; i < 10; i++) { g.fillStyle = 'rgba(120,85,45,0.35)'; g.beginPath(); g.ellipse(52 + Math.random() * 18, 905 + Math.random() * 30, 3, 6, 0, 0, Math.PI * 2); g.fill(); }
+      g.strokeStyle = 'rgba(110,80,40,0.5)'; g.lineWidth = 2; g.beginPath(); g.moveTo(60, 940); g.lineTo(60, 965); g.stroke();
       g.strokeStyle = '#fbfbf4'; g.lineWidth = 3;
       // creases: the pitch runs 22 m in this picture (1024 px), stumps 1 m in from each end
       const pz = (m: number) => 1024 - (m + 1) / 22 * 1024;      // metres from the batter's stumps to the picture
@@ -152,6 +169,17 @@ export class World {
     pitch.position.z = 1 - 11;          // runs from z = +1 to z = -21
     pitch.receiveShadow = true;
     this.scene.add(pitch);
+    this.grassMats.push(pitch.material);
+    // the bowlers' run-up: a worn strip of grass behind the far stumps
+    const runTex = canvasTexture(64, 256, g => {
+      const gr = g.createLinearGradient(0, 0, 0, 256); gr.addColorStop(0, 'rgba(150,120,70,0)'); gr.addColorStop(1, 'rgba(150,120,70,0.55)');
+      g.fillStyle = gr; g.fillRect(14, 0, 36, 256);
+      for (let i = 0; i < 300; i++) { g.fillStyle = `rgba(120,90,50,${Math.random() * 0.3 * (i / 300)})`; g.fillRect(14 + Math.random() * 36, Math.random() * 256, 3, 4); }
+    });
+    const runUp = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 12), new THREE.MeshLambertMaterial({ map: runTex, transparent: true, depthWrite: false }));
+    runUp.rotation.x = -Math.PI / 2; runUp.position.set(0.5, 0.014, -27); runUp.receiveShadow = true;
+    this.scene.add(runUp);
+    this.grassMats.push(runUp.material);
     // stumps and bails at both ends
     const stumpGeo = this.assets.get('SLG_Stump'), bailGeo = this.assets.get('SLG_Bail');
     const sm = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -250,12 +278,12 @@ export class World {
       if (Math.abs(aa) < 8 || Math.abs(aa) > 172) continue;    // sight screens
       const k = Math.abs(r(a));
       const t = this.mesh(trees[Math.floor(k * 3)], round(a + k * 4, BOUNDARY_R + 18 + k * 14), k * 6, 1.5 + k * 0.9);
-      if (t) s.add(t);
+      if (t) { s.add(t); this.treeList.push({ m: t, s: 1.5 + k * 0.9 }); this.farThings.push(t); }
     }
     for (let a = 3; a < 360; a += 11) {
       const k = Math.abs(r(a + 7));
       const t = this.mesh(trees[Math.floor(k * 2)], round(a, BOUNDARY_R + 40 + k * 20), k * 6, 2.2 + k);
-      if (t) s.add(t);
+      if (t) { s.add(t); this.treeList.push({ m: t, s: 2.2 + k }); this.farThings.push(t); }
     }
     // the blimp, circling high over the ground
     const bl = this.mesh('SLG_Blimp');
@@ -264,7 +292,7 @@ export class World {
     for (let a = 0; a < 360; a += 20) {
       const h = new THREE.Mesh(new THREE.SphereGeometry(60 + (a % 3) * 20, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), new THREE.MeshLambertMaterial({ color: a % 40 ? 0x6f9b52 : 0x7fa860 }));
       h.scale.y = 0.35; h.position.copy(round(a, 280 + (a % 60)));
-      s.add(h);
+      s.add(h); this.farThings.push(h);
     }
   }
 
@@ -283,15 +311,41 @@ export class World {
     this.targets.push({ id: 'scoreboard', box: new THREE.Box3().setFromObject(g), obj: g, label: 'SCOREBOARD', hits: 0 });
   }
 
-  /** Writes the score on the scoreboard. */
+  private shown = [-1, -1, -1];
+  private flipFrom = [0, 0, 0];
+  private flipT = [1, 1, 1];
+  private last: [number, number, number, number] = [0, 0, 0, 0];
+  private flipScore(dt: number): void {
+    if (this.flipT.every(f => f >= 1)) return;
+    for (let i = 0; i < 3; i++) this.flipT[i] = Math.min(1, this.flipT[i] + dt * 3);
+    this.drawScore(0);
+  }
+
+  /** Writes the score on the scoreboard; changed numbers flip over like split-flap cards. */
   score(runs: number, wkts: number, target: number, ballsLeft: number, scramble = 0): void {
+    const vals = [runs, wkts, Math.max(0, target - runs)];
+    vals.forEach((v, i) => { if (this.shown[i] !== v) { this.flipFrom[i] = this.shown[i] < 0 ? v : this.shown[i]; this.shown[i] = v; this.flipT[i] = this.shown[i] === this.flipFrom[i] ? 1 : 0; } });
+    this.last = [runs, wkts, target, ballsLeft];
+    this.drawScore(scramble);
+  }
+
+  private drawScore(scramble: number): void {
+    const [runs, wkts, target, ballsLeft] = this.last;
     const g = this.scoreCanvas.getContext('2d')!;
     g.fillStyle = '#1b2026'; g.fillRect(0, 0, 512, 208);
     g.font = '700 26px "Segoe UI", system-ui, sans-serif'; g.textAlign = 'center'; g.fillStyle = '#ffc526';
     g.fillText('TOTAL', 128, 34); g.fillText('WKTS', 300, 34); g.fillText('NEED', 430, 34);
     g.font = '900 96px "Segoe UI", system-ui, sans-serif'; g.fillStyle = '#ffffff';
     const sc = (n: number) => scramble > 0 ? String(Math.floor(Math.random() * 999)) : String(n);
-    g.fillText(sc(runs), 128, 130); g.fillText(sc(wkts), 300, 130); g.fillText(sc(Math.max(0, target - runs)), 430, 130);
+    const xs = [128, 300, 430], vals = [runs, wkts, Math.max(0, target - runs)];
+    for (let i = 0; i < 3; i++) {
+      const f = this.flipT[i];
+      // first half: the old number folds down; second half: the new one folds open
+      const v = scramble > 0 || f >= 1 ? sc(vals[i]) : f < 0.5 ? String(this.flipFrom[i]) : String(vals[i]);
+      const sy = f >= 1 ? 1 : Math.max(0.05, Math.abs(Math.cos(f * Math.PI)));
+      g.save(); g.translate(xs[i], 96); g.scale(1, sy); g.fillText(v, 0, 34); g.restore();
+      if (f < 1) { g.fillStyle = '#000'; g.fillRect(xs[i] - 70, 93, 140, 4); g.fillStyle = '#ffffff'; }
+    }
     g.font = '700 26px "Segoe UI", system-ui, sans-serif'; g.fillStyle = '#9fd0ff';
     g.fillText(`TARGET ${target}  ·  BALLS LEFT ${ballsLeft}`, 256, 186);
     this.scoreTex.needsUpdate = true;
@@ -321,7 +375,17 @@ export class World {
           p.group.rotation.y = yaw + Math.PI;
           p.sit();
           this.scene.add(p.group);
-          this.crowd.push({ p, seed: n * 1.7, base: p.group.position.clone() });
+          // every third fan has a flag to wave
+          let flag: THREE.Object3D | null = null;
+          if (n % 3 === 0 && p.arms[1]) {
+            flag = new THREE.Group();
+            const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.7, 5).translate(0, 0.35, 0), new THREE.MeshLambertMaterial({ color: 0x8a5a32 }));
+            const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.28).translate(0.21, 0.55, 0), new THREE.MeshLambertMaterial({ color: FLAG_COLOURS[n % FLAG_COLOURS.length], side: THREE.DoubleSide }));
+            flag.add(stick, cloth);
+            flag.position.copy(p.armRest[1]).multiplyScalar(p.armLen);
+            p.arms[1].add(flag);
+          }
+          this.crowd.push({ p, seed: n * 1.7, base: p.group.position.clone(), angle: a + k * 2.6, flag, catchT: -1 });
           n++;
         }
       }
@@ -332,9 +396,40 @@ export class World {
   crowdMood = 0;
   crowdUntil = 0;
 
+  /** A Mexican wave round the ground (a big combo). */
+  wave(t: number): void { if (this.waveT < 0 || t - this.waveT > 6) this.waveT = t; }
+
+  /** A six landing in the crowd: the nearest fan within 4 m catches it. Returns true if someone did. */
+  crowdCatch(p: THREE.Vector3, t: number): boolean {
+    let best: (typeof this.crowd)[number] | null = null, bd = 16;
+    for (const c of this.crowd) { const d = (c.base.x - p.x) ** 2 + (c.base.z - p.z) ** 2; if (d < bd) { bd = d; best = c; } }
+    if (!best) return false;
+    best.catchT = t;
+    return true;
+  }
+
   update(t: number, dt: number): void {
+    this.scenery.update(t, dt);
+    this.flipScore(dt);
     const mood = t < this.crowdUntil ? this.crowdMood : 0;
+    const waveAt = this.waveT >= 0 ? ((t - this.waveT) * 110) % 720 - 180 : 1e9;      // degrees round the ground
+    if (this.waveT >= 0 && t - this.waveT > 6.5) this.waveT = -1;
     for (const c of this.crowd) {
+      if (c.flag) c.flag.rotation.z = mood === 2 || mood === 1 ? Math.sin(t * 10 + c.seed) * 0.6 : 0;
+      if (c.catchT >= 0 && t - c.catchT < 2.5) {
+        // got it! both hands up, ball held high
+        c.p.rest(); c.p.pointArm(0, new THREE.Vector3(-0.2, 1, 0.1)); c.p.pointArm(1, new THREE.Vector3(0.2, 1, 0.1));
+        c.p.group.position.y = c.base.y + 0.25 + Math.abs(Math.sin((t - c.catchT) * 8)) * 0.15;
+        continue;
+      }
+      let da = Math.abs(((c.angle - waveAt) % 360 + 540) % 360 - 180);
+      if (this.waveT >= 0 && da < 14) {
+        const k = 1 - da / 14;
+        c.p.rest(); c.p.pointArm(0, new THREE.Vector3(-0.3, 1, 0)); c.p.pointArm(1, new THREE.Vector3(0.3, 1, 0));
+        c.p.group.position.y = c.base.y + 0.3 * k;
+        continue;
+      }
+      void da;
       if (mood === 2) { c.p.cheer(t, c.seed); c.p.group.position.y = c.base.y + 0.25; }
       else if (mood === 1) { c.p.sit(); c.p.clap(t, c.seed); c.p.root.position.y = c.p.hipJoint.y * 0.62; c.p.legs.forEach(l => l?.rotation.set(-1.45, 0, 0)); c.p.group.position.y = c.base.y; }
       else if (mood === 3) { c.p.sit(); c.p.pointArm(0, new THREE.Vector3(0.3, 0.8, -0.3)); c.p.pointArm(1, new THREE.Vector3(-0.3, 0.8, -0.3)); c.p.group.position.y = c.base.y; }

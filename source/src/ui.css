@@ -260,3 +260,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1e6b2e; tou
 /* long screens scroll from the top (centring would hide their tops) */
 .screen.howto, .screen.shop { justify-content: flex-start; }
 .screen.howto > :last-child, .screen.shop > :last-child { margin-bottom: 8px; flex-shrink: 0; }
+
+/* 0.3.0 visuals */
+.ic-ground { font-size: 11px; font-weight: 900; letter-spacing: 0.14em; color: var(--cream); opacity: 0.85; margin-bottom: 4px; }
+.ui::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; opacity: 0; transition: opacity 0.35s; background: radial-gradient(ellipse at center, transparent 50%, rgba(10, 20, 30, 0.5) 100%); -webkit-mask-image: radial-gradient(ellipse at center, transparent 45%, #000 85%); mask-image: radial-gradient(ellipse at center, transparent 45%, #000 85%); }
+.ui.sixcam::after { opacity: 1; backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+.ui.in-menu.sixcam::after { opacity: 0; }

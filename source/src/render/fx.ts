@@ -98,6 +98,17 @@ export class FX {
     for (let i = 0; i < 10; i++) this.spawn('smoke', at, new THREE.Vector3((Math.random() - 0.5) * 3, 1 + Math.random() * 2, (Math.random() - 0.5) * 3), 1.6, 1.4, -0.5, 2);
   }
 
+  /** Leaves shaken out of a tree. */
+  leaves(at: THREE.Vector3, n = 24): void {
+    const cols = [0x3e8e35, 0x6fb83a, 0xe0a030, 0xc8502a];
+    for (let i = 0; i < n; i++) this.spawn('confetti', at.clone().add(new THREE.Vector3((Math.random() - 0.5) * 3, (Math.random() - 0.5) * 2, (Math.random() - 0.5) * 3)), new THREE.Vector3((Math.random() - 0.5) * 2, 1 + Math.random(), (Math.random() - 0.5) * 2), 3.2, 0.22 + Math.random() * 0.1, 1.2, 0, cols[i % cols.length]);
+  }
+
+  /** A puff of chalk where the ball lands on a crease line. */
+  chalk(at: THREE.Vector3): void {
+    for (let i = 0; i < 7; i++) this.spawn('dust', at.clone().setY(0.05), new THREE.Vector3((Math.random() - 0.5) * 1.2, 0.5 + Math.random() * 0.7, (Math.random() - 0.5) * 1.2), 0.7, 0.18, 0, 1.4, 0xf8f6ee);
+  }
+
   /** A puff of steam from an angry bowler's ears. */
   steam(at: THREE.Vector3): void {
     for (let i = 0; i < 2; i++) this.spawn('smoke', at.clone().add(new THREE.Vector3((i ? 0.12 : -0.12), 0, 0)), new THREE.Vector3((i ? 0.5 : -0.5), 1.1 + Math.random() * 0.4, 0), 0.7, 0.18, -0.3, 0.8, 0xf4f4f4);
