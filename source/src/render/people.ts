@@ -236,7 +236,9 @@ export class Puppet {
   private restRot: Record<string, THREE.Quaternion> = {};
 
   /** `scene`: the GLB scene, standing, facing +Z; it is turned to face -Z like the toys and scaled to `legLength`. */
-  constructor(scene: THREE.Object3D, texture: THREE.Texture | null, height: number) {
+  /** `modelHeight`: how tall the GLB is as made (the Meshy batter is 1.5 m); `material` replaces every material (the
+   *  Blender cast shares one vertex-coloured material). */
+  constructor(scene: THREE.Object3D, texture: THREE.Texture | null, height: number, modelHeight = 1.5, material?: THREE.Material) {
     let skinned: THREE.SkinnedMesh | null = null, tris = 0;
     scene.traverse(o => {
       const m = o as THREE.SkinnedMesh;
@@ -246,7 +248,7 @@ export class Puppet {
       m.castShadow = true;
       m.frustumCulled = false;
       const old = m.material as THREE.MeshStandardMaterial;
-      m.material = new THREE.MeshLambertMaterial({ map: texture ?? old.map ?? null, color: 0xffffff });
+      m.material = material ?? new THREE.MeshLambertMaterial({ map: texture ?? old.map ?? null, color: 0xffffff });
     });
     this.triangles = tris;
     const sk = skinned as THREE.SkinnedMesh | null;
@@ -273,14 +275,23 @@ export class Puppet {
     this.setPrefix(order[0]);
     this.fk();
     const P = (k: string, out = new THREE.Vector3()) => out.setFromMatrixPosition(this.mat[this.idx[k]]);
-    // the generator made it 1.5 m tall
-    scene.scale.multiplyScalar(height / 1.5);
+    scene.scale.multiplyScalar(height / modelHeight);
     this.setPrefix(order[0]);
     this.fk();
     this.ankleHeight = (P('lFoot').y + P('rFoot').y) / 2;
     this.hipHeight = (P('lThigh').y + P('rThigh').y) / 2;
     for (const k of Object.keys(this.idx)) this.restRot[k] = this.rot[this.idx[k]].clone();
+    // rest joints (group space) for the toy-driven cast
+    const hipC = P('lThigh').add(P('rThigh')).multiplyScalar(0.5);
+    this.rest = {
+      hip: hipC,
+      shoulders: [P('lUpper'), P('rUpper')],
+      legLen: P('lThigh').distanceTo(P('lShin')) + P('lShin').distanceTo(P('lFoot')),
+      armLen: P('lUpper').distanceTo(P('lFore')) + P('lFore').distanceTo(P('lHand')),
+    };
   }
+
+  rest = { hip: new THREE.Vector3(), shoulders: [new THREE.Vector3(), new THREE.Vector3()], legLen: 0.8, armLen: 0.55 };
 
   private setPrefix(rootBone: THREE.Bone): void {
     this.prefix.identity();

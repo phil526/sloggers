@@ -88,16 +88,20 @@ export class Assets {
   matcapGold: THREE.Texture | null = null;
   /** The batter as a rigged 3D model, when its files are present. */
   batterModel: { scene: THREE.Object3D; texture: THREE.Texture | null } | null = null;
+  /** The cast as skinned Blender characters (tools/blender/make_cast.py): slg_cast_<key>.glb scenes by key. */
+  readonly castModels = new Map<string, THREE.Object3D>();
 
   async load(onProgress: (f: number) => void = () => {}): Promise<void> {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
     const parse = (u: string) => fetchBytes(u).then(buf => new Promise<GLTF>((resolve, reject) => loader.parse(buf, '', resolve, reject)));
     const names = Object.keys(files).map(k => k.split('/').pop()!).filter(n => n.endsWith('.glb') && !n.startsWith('slg_character_'));
+    const castNames = names.filter(n => n.startsWith('slg_cast_'));
     let done = 0;
     await Promise.all(names.map(async n => {
       try {
         const g = await parse(url(n)!);
+        if (castNames.includes(n)) { this.castModels.set(n.slice(9, -4), g.scene); onProgress(++done / (names.length + 2)); return; }
         g.scene.updateWorldMatrix(true, true);
         for (const child of g.scene.children) {
           const geo = bake(child);

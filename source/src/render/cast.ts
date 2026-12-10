@@ -1,12 +1,99 @@
 // Everyone on the field apart from the hero: the three bowlers, nine fielders, the keeper, the umpire and the
-// non-striker. All are Blender toy figures (tools/blender/make_players.py) moved by hand each frame.
+// non-striker. Each is moved as a Blender toy figure (tools/blender/make_players.py), posed by hand each frame;
+// since 0.5.0 the toy is hidden and drives a skinned 3D character (tools/blender/make_cast.py) that copies its pose
+// (CastPuppet below). Without the models, the toys show as before.
 
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { Assets } from './assets';
-import { Person } from './people';
+import { Person, Puppet, type PuppetPose } from './people';
 import { type Fielder, fieldPositions, type BowlerDef } from '../sim/physics';
 
 const tv = new THREE.Vector3();
+const inv = new THREE.Matrix4(), cq = new THREE.Quaternion(), ca = new THREE.Vector3(), cb = new THREE.Vector3(), cc = new THREE.Vector3();
+
+let castMat: THREE.MeshLambertMaterial | null = null;
+/** One vertex-coloured material for the whole Blender cast. */
+function castMaterial(): THREE.MeshLambertMaterial {
+  return castMat ??= new THREE.MeshLambertMaterial({ vertexColors: true });
+}
+
+/** A skinned character that copies a (hidden) toy's pose each frame. */
+export class CastPuppet {
+  private readonly pose: PuppetPose = {
+    hip: new THREE.Vector3(), torso: new THREE.Quaternion(), head: new THREE.Quaternion(),
+    ankles: [new THREE.Vector3(), new THREE.Vector3()], knees: [new THREE.Vector3(), new THREE.Vector3()],
+    hands: [new THREE.Vector3(), new THREE.Vector3()], elbows: [new THREE.Vector3(), new THREE.Vector3()],
+  };
+  private readonly legS: number;
+  private readonly armS: number;
+  private readonly thigh: THREE.Vector3[];
+  private readonly shoulder: THREE.Vector3[];
+
+  constructor(readonly toy: Person, readonly puppet: Puppet) {
+    toy.group.add(puppet.group);
+    toy.root.visible = false;                 // still moved every frame: it drives the puppet
+    if (toy.bat) toy.bat.visible = false;
+    const r = puppet.rest;
+    this.legS = r.legLen / Math.max(0.2, toy.hipJoint.y - 0.06);
+    this.armS = r.armLen / Math.max(0.2, toy.armLen);
+    this.thigh = [0, 1].map(i => puppet.joint(i ? 'rThigh' : 'lThigh').sub(r.hip));
+    this.shoulder = r.shoulders.map(v => v.clone().sub(r.hip));
+  }
+
+  /** Build the puppet's pose from the toy's parts, in the group's space (both share it). */
+  sync(): void {
+    const t = this.toy, P = this.pose, r = this.puppet.rest;
+    if (!t.group.visible) return;
+    t.group.updateMatrixWorld(true);
+    inv.copy(t.group.matrixWorld).invert();
+    const hipQ = t.root.quaternion;
+    P.torso.multiplyQuaternions(hipQ, t.body.quaternion);
+    P.head.copy(P.torso);
+    P.hip.copy(t.root.position).sub(t.hipJoint).multiplyScalar(this.legS).add(r.hip);
+    const L = t.hipJoint.y - 0.06;
+    for (let i = 0; i < 2; i++) {
+      const leg = t.legs[i];
+      // the puppet's hip joint: rest offset turned with the hips
+      cc.copy(this.thigh[i]).applyQuaternion(hipQ).add(P.hip);
+      if (leg) {
+        ca.set(0, 0, 0); leg.localToWorld(ca).applyMatrix4(inv);
+        cb.set(0, -L, 0); leg.localToWorld(cb).applyMatrix4(inv);
+        P.ankles[i].subVectors(cb, ca).multiplyScalar(this.legS).add(cc);
+        cb.set(0, -L * 0.5, -0.8); leg.localToWorld(cb).applyMatrix4(inv);
+        P.knees[i].subVectors(cb, ca).multiplyScalar(this.legS).add(cc);
+      } else {
+        P.ankles[i].copy(cc).setY(this.puppet.ankleHeight);
+        P.knees[i].copy(cc).add(tv.set(0, -0.4, -1));
+      }
+      const arm = t.arms[i];
+      cc.copy(this.shoulder[i]).applyQuaternion(P.torso).add(P.hip);
+      const side = i === 0 ? -1 : 1;
+      if (arm) {
+        ca.set(0, 0, 0); arm.localToWorld(ca).applyMatrix4(inv);
+        cb.copy(t.armRest[i]).multiplyScalar(t.armLen); arm.localToWorld(cb).applyMatrix4(inv);
+        P.hands[i].subVectors(cb, ca).multiplyScalar(this.armS).add(cc);
+      } else P.hands[i].copy(cc).add(tv.set(side * 0.1, -0.55, 0));
+      // elbows bend out and back
+      P.elbows[i].copy(cc).lerp(P.hands[i], 0.5).add(tv.set(side * 0.35, -0.25, 0.45).applyQuaternion(P.torso));
+    }
+    this.puppet.pose(P);
+  }
+}
+
+/** A skinned cast member for `toy` from the model `key`, sized to the toy, or null without the model. */
+function dress(assets: Assets, key: string, toy: Person, height?: number): CastPuppet | null {
+  const src = key === 'batter' ? assets.batterModel?.scene : assets.castModels.get(key);
+  if (!src) return null;
+  const scene = SkeletonUtils.clone(src);
+  scene.scale.set(1, 1, 1); scene.rotation.set(0, 0, 0);     // the batter's own Puppet may have turned/scaled the original
+  let modelH = 1.5;
+  if (key !== 'batter') { const bb = new THREE.Box3().setFromObject(scene); modelH = Math.max(0.5, bb.max.y - bb.min.y); }
+  const p = key === 'batter'
+    ? new Puppet(scene, assets.batterModel!.texture, height ?? 1.72)
+    : new Puppet(scene, null, height ?? toy.height, modelH, castMaterial());
+  return p.ok ? new CastPuppet(toy, p) : null;
+}
 
 /** A soft round shadow under someone, for those outside the sun's shadow map (it only covers the middle). */
 let blobMat: THREE.MeshBasicMaterial | null = null;
@@ -70,24 +157,40 @@ export class Cast {
       p.group.visible = false;
       this.group.add(p.group);
       this.bowlers.set(id, p);
+      this.dress(assets, id, p);
     }
     const kinds = ['SLG_Fielder_a', 'SLG_Fielder_b', 'SLG_Fielder_c'];
+    const looks = ['fielder', 'fielder_b', 'fielder_c'];
     fieldPositions().forEach((f, i) => {
       const set = assets.person(kinds[i % 3]);
       if (!set) return;
       const p = new Person(set, mat, 1);
+      this.dress(assets, looks[i % 3], p);
       blobShadow(p.group);
       this.group.add(p.group);
       this.fielders.push(new FielderView(p, f, i * 1.37));
     });
     const k = assets.person('SLG_Keeper');
-    if (k) { this.keeper = new Person(k, mat, 1); this.group.add(this.keeper.group); }
+    if (k) { this.keeper = new Person(k, mat, 1); this.group.add(this.keeper.group); this.dress(assets, 'keeper', this.keeper); }
     const u = assets.person('SLG_Umpire');
-    if (u) { this.umpire = new Person(u, mat, 1); this.group.add(this.umpire.group); }
+    if (u) { this.umpire = new Person(u, mat, 1); this.group.add(this.umpire.group); this.dress(assets, 'umpire', this.umpire); }
     const b = assets.person('SLG_Batter');
-    if (b) { this.nonStriker = new Person(b, mat, 1); this.group.add(this.nonStriker.group); }
+    if (b) { this.nonStriker = new Person(b, mat, 1); this.group.add(this.nonStriker.group); this.dress(assets, 'batter', this.nonStriker, 1.72); }
     this.reset();
   }
+
+  /** The skinned characters, each copying its toy (empty when the models are missing). */
+  readonly puppets: CastPuppet[] = [];
+
+  private dress(assets: Assets, key: string, toy: Person, height?: number): void {
+    try {
+      const c = dress(assets, key, toy, height);
+      if (c) this.puppets.push(c);
+    } catch (e) { console.warn('cast model', key, e); }
+  }
+
+  /** Copy every toy's pose onto its 3D character: call once a frame, after all the posing. */
+  sync(): void { for (const p of this.puppets) p.sync(); }
 
   /** Data for the simulation: where the fielders stand now. */
   fieldData(): Fielder[] { return this.fielders.map(f => ({ id: f.data.id, pos: { x: f.pos.x, y: 0, z: f.pos.z } })); }
