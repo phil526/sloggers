@@ -87,10 +87,38 @@ if 'arm-x' in opt:
     moved = 0
     lx = (arm.matrix_world @ arm.data.bones['mixamorig:LeftArm'].head_local).x
     print('left arm x', round(lx, 3))
+    # skin-coloured vertices low down are the hands (the clothes cover everything else there): they go with the
+    # arm even where the hand was modelled pressed into the trousers
+    skin = np.zeros(len(me.data.vertices), dtype=bool)
+    img = None
+    for slot in me.material_slots:
+        for nd in (slot.material.node_tree.nodes if slot.material and slot.material.node_tree else []):
+            if nd.type == 'TEX_IMAGE' and nd.image: img = nd.image
+    if img is not None and me.data.uv_layers:
+        W, H = img.size
+        px = np.empty(W * H * 4, dtype=np.float32); img.pixels.foreach_get(px); px = px.reshape(H, W, 4)
+        uv = me.data.uv_layers.active.data
+        col = np.zeros((len(me.data.vertices), 3)); cnt = np.zeros(len(me.data.vertices))
+        for lp in me.data.loops:
+            u, vv = uv[lp.index].uv
+            c = px[min(H - 1, max(0, int(vv * H))), min(W - 1, max(0, int(u * W)))]
+            col[lp.vertex_index] += c[:3]; cnt[lp.vertex_index] += 1
+        col /= np.maximum(1, cnt)[:, None]
+        r, g, b = col[:, 0], col[:, 1], col[:, 2]
+        skin = (r > 0.3) & (g < r * 0.62) & (b < r * 0.8)   # Nana: hands r .57 g .27 b .35, trousers r .94 g .73 b .52
+        print('skin vertices', int(skin.sum()))
+        if 'probe' in opt:
+            for nm, pt in (('hand', (-0.151, -0.019, 0.402)), ('thigh', (0.06, -0.06, 0.22)), ('thigh2', (-0.07, -0.05, 0.27))):
+                cs = [col[v.index] for v in me.data.vertices if ((me.matrix_world @ v.co) - __import__('mathutils').Vector(pt)).length < 0.035]
+                print(nm, len(cs), np.round(np.mean(cs, axis=0), 3) if cs else None, np.round(np.percentile(np.array(cs), [10, 90], axis=0), 2).tolist() if cs else None)
     for v, w in zip(me.data.vertices, vw):
         wp = me.matrix_world @ v.co; x, z = wp.x, wp.z  # world, where the bones were measured
         side, other = ('Left', 'Right') if x > 0 else ('Right', 'Left')
         for n in [n for n in w if is_arm(n, other)]: del w[n]
+        if skin[v.index] and z < opt.get('hand-top', 0.46):
+            keep = {n: x2 for n, x2 in w.items() if is_arm(n, side)}
+            w.clear(); w.update(keep or {side + 'Hand': 1.0}); moved += 1
+            continue
         if z < top:
             if abs(x) < ax: drop = [n for n in w if is_arm(n)]
             else: drop = [n for n in w if not is_arm(n)]

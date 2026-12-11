@@ -30,6 +30,8 @@ export class Person {
   readonly reachK = [1, 1];
   /** The face this pose asks for (3D faces read it once a frame, then clear it): cheer grins, despair pouts. */
   face: '' | 'grin' | 'pout' | 'gasp' = '';
+  /** Where this person's head should look (world), or null to look where the chest points (0.8.0). */
+  look: THREE.Vector3 | null = null;
 
   constructor(set: PartSet, mat: THREE.Material, scale = 1) {
     const P = set.parts;

@@ -13,7 +13,8 @@ import type { World, Target } from './render/world';
 import type { FX } from './render/fx';
 import type { Audio, Sfx } from './audio/audio';
 import type { Input, Press } from './input';
-import { BatterRig, KEYS, BAT_SPOT } from './render/batter';
+import { celebrate } from './render/celebrate';
+import { BatterRig, KEYS, BAT_SPOT, STYLE_LABEL, type ShotStyle } from './render/batter';
 import { personaIdle } from './render/idles';
 import { Cast, faceDir, type FielderView } from './render/cast';
 import { GROUND_NAME, type GroundId } from './render/scenery';
@@ -177,6 +178,10 @@ export class Game {
   f: Flight | null = null;
   ballT = 0;
   swing: { shot: ShotType; press: number; err: number; grade: Grade; aim: number; power: number } | null = null;
+  private swingStyle: ShotStyle = '';
+  private bowlerFace: '' | 'grin' | 'pout' | 'gasp' = ''; private bowlerFaceUntil = 0;
+  private dogBall = -1;
+  private celebT0 = -1; private celebAt = new THREE.Vector3(); private celebYaw = 0;
   hit: HitPlay | null = null;
   hitT = 0;
   private hitDone = false;
@@ -274,6 +279,8 @@ export class Game {
     this.combo = 0; this.superReady = false; this.ballNo = 0;
     this.tally = newTally(); this.missionsDone = [false, false, false];
     this.angry = 0; this.temper = 0; this.lifeUsed = false; this.setDrama(false);
+    const q = new URLSearchParams(location.search);
+    this.dogBall = q.has('dog') ? 1 : q.has('test') ? -1 : 3 + Math.floor(Math.random() * Math.max(1, this.bowler.balls - 6));
     this.heat.fill(0); this.heatAir.fill(0); this.covered.fill(0);
     for (const f of this.cast.fielders) f.home.set(f.data.pos.x, 0, f.data.pos.z);
     this.applyLook();
@@ -323,6 +330,11 @@ export class Game {
     const close = left === 1 || (left <= 2 && need <= 8) || (s.wkts === this.bowler.wickets - 1 && need <= 6 && left <= 3);
     this.setDrama(close ? `${left === 1 ? 'LAST BALL!' : left + ' BALLS LEFT!'} NEED ${need}` : false);
     this.readyFor = moved ? 1.5 : this.drama ? 1.3 : 0.75;
+    // crowd moments (0.8.0): once a match the dog gets loose; now and then the crowd starts a Mexican wave
+    if (!close && this.dogBall >= 0 && s.balls >= this.dogBall && this.world.scenery.invade(Math.random)) {
+      this.dogBall = -1;
+      this.ui.bonus('DOG ON THE PITCH!'); this.audio.play('roar', 0.45); this.readyFor += 4;
+    } else if (!close && s.balls > 1 && Math.random() < 0.15) this.world.wave(this.t);
     this.ball.visible = false; this.ballShadow.visible = false; this.ball.scale.setScalar(1);
     this.fx.clearTrail();
     (this.world.bounceMark.material as THREE.MeshBasicMaterial).opacity = 0;
@@ -390,8 +402,11 @@ export class Game {
     const ease = (x: number) => x * x * (3 - 2 * x);
     if (k < stride) {
       this.placeBowler(k / stride);
-      b.run(t, 1.1);
-      if (this.bowler.id === 'nana') b.body.rotation.x = -0.05;
+      // each bowler runs in their own way: Ravi sprints, Tilly skips, Nana shuffles in quick little steps
+      const id = this.bowler.id;
+      b.run(this.runPhase(k / stride), id === 'nana' ? 0.45 : id === 'tilly' ? 0.8 : 1.1);
+      if (id === 'tilly') b.root.position.y += Math.abs(Math.sin(this.runPhase(k / stride) * 6)) * 0.05;
+      if (id === 'nana') { b.body.rotation.x = 0.12; b.body.rotation.z = Math.sin(this.runPhase(k / stride) * 6) * 0.08; }
       // the ball stays in the bowling hand, held in front of the chest (the front arm keeps pumping)
       const g = ease(Math.max(0, (k - 0.6) / (stride - 0.6)));          // the gather: both hands come up to the chin
       b.pointArm(1, tmp.set(-0.2, -0.45 + g * 0.75, -0.75));
@@ -416,13 +431,28 @@ export class Game {
         b.pointArm(1, tmp);
         b.reachK[1] = 0.45 + 0.55 * ease(bound);
       } else {
-        const a = 0.75 + swing * (Math.PI + 0.12 - 0.75);
+        // Nana windmills her arm round once more before she lets go; Tilly's arm comes over slower and higher
+        const extra = this.bowler.id === 'nana' ? Math.PI * 2 : 0;
+        const a = 0.75 + swing * (Math.PI + 0.12 - 0.75 + extra);
         b.pointArm(1, tmp.set(0.08 - 0.12 * swing, -Math.cos(a), Math.sin(a)));     // brushing the ear at the top
+        if (this.bowler.id === 'tilly') { b.body.rotation.y -= 0.25 * (1 - swing); b.reachK[1] = 0.92; }
       }
+      if (this.bowler.id === 'nana') { b.root.position.y = b.hipJoint.y - 0.04 + Math.sin(bound * Math.PI) * 0.05; b.body.rotation.x = 0.1; }
       b.legs[0]?.rotation.set(-0.85 * (1 - swing) - 0.45 * swing, 0, 0);   // front knee up in the bound, then planted ahead
       b.legs[1]?.rotation.set(0.3 + 0.3 * swing, 0, 0);
     }
   }
+
+  /** Foot planting (0.8.0): the run cycle's phase comes from the distance covered, so feet don't slide. Returns a
+   *  time to hand to Person.run, whose cycle at full speed is ~12 rad per second. */
+  private runPhase(k: number): number {
+    const dist = k * (6 + this.bowler.runUp * 5.5);
+    const stride = this.bowler.id === 'nana' ? 0.42 : this.bowler.id === 'tilly' ? 0.85 : 1.15;   // metres per step
+    return dist / stride * Math.PI / (this.bowler.id === 'nana' ? 9.25 : this.bowler.id === 'tilly' ? 11 : 12.5);
+  }
+
+  /** Faces react (0.8.0): the bowler's face for a moment (a grin when you're beaten, a gasp at a perfect hit). */
+  private faceBowler(f: '' | 'grin' | 'pout' | 'gasp', s: number): void { this.bowlerFace = f; this.bowlerFaceUntil = this.t + s; }
 
   private handBall(): THREE.Vector3 {
     const b = this.bowlerP;
@@ -520,7 +550,8 @@ export class Game {
       s.v.y -= G * dt;
       s.m.position.addScaledVector(s.v, dt);
       s.m.rotation.x += s.spin.x * dt; s.m.rotation.z += s.spin.z * dt;
-      if (s.m.position.y < 0.02) { s.m.position.y = 0.02; s.v.multiplyScalar(0.3); s.spin.multiplyScalar(0.5); }
+      // 0.8.0: they bounce and keep cartwheeling instead of stopping dead
+      if (s.m.position.y < 0.02 && s.v.y < 0) { s.m.position.y = 0.02; s.v.set(s.v.x * 0.55, -s.v.y * 0.38, s.v.z * 0.55); s.spin.multiplyScalar(0.65); if (s.v.y < 0.4) s.v.y = 0; }
     }
     this.world.update(this.t, dt, this.camera);
     // the ball's shadow
@@ -548,6 +579,7 @@ export class Game {
 
   private poseBowlerAfter(dt: number): void {
     const b = this.bowlerP; if (!b || this.phase === 'menu') return;
+    if (this.bowlerMood !== 'cheer') this.celebT0 = -1;
     if (this.phase === 'ball' || this.phase === 'hit' || this.phase === 'after' || this.phase === 'over') {
       // follow-through: a few steps on, then react
       if (this.bowlerMood === 'run' && this.phase === 'ball' && this.ballT < 0.4) {
@@ -560,14 +592,22 @@ export class Game {
         b.pointArm(1, tmp.set(-0.04 - 0.46 * f, 0.99 - 1.75 * f, -0.12 - 0.33 * f));
         b.pointArm(0, tmp.set(-0.55, -0.6, 0.35 + 0.2 * f));
         b.legs[0]?.rotation.set(-0.45, 0, 0); b.legs[1]?.rotation.set(0.6 + 0.3 * f, 0, 0);
+        // Tilly's signature: the spinner's wrist rip carries her round in a full pirouette
+        if (this.bowler.id === 'tilly') { const pr = Math.min(1, this.ballT / 0.38); faceDir(b.group, 0, 1); b.group.rotation.y += Math.PI * 2 * (pr * pr * (3 - 2 * pr)); b.body.rotation.y = 0.2; b.pointArm(0, tmp.set(-0.9, 0.35, 0)); b.pointArm(1, tmp.set(0.9, 0.35, 0)); b.root.position.y = b.hipJoint.y + Math.sin(pr * Math.PI) * 0.06; }
+        // Nana: a little "hup!" hop off the front foot
+        if (this.bowler.id === 'nana') { b.root.position.y = b.hipJoint.y - 0.04 + Math.sin(f * Math.PI) * 0.07; b.body.rotation.x = -0.2 * f; }
       } else if (this.bowlerMood === 'run') {
         b.group.position.z += dt * 4;
         b.run(this.t, 0.7);
         if (b.group.position.z > this.bowlerAt.z + 3.2) this.bowlerMood = 'idle';
-      } else if (this.bowlerMood === 'cheer') b.cheer(this.t);
+      } else if (this.bowlerMood === 'cheer') {
+        if (this.celebT0 < 0) { this.celebT0 = this.t; this.celebAt.copy(b.group.position); this.celebYaw = b.group.rotation.y; }
+        celebrate(b, this.bowler.id, this.t - this.celebT0, this.celebAt, this.celebYaw);
+      }
       else if (this.bowlerMood === 'despair') b.despair(this.t);
       else personaIdle(b, this.bowler.id, this.t, 0.2);
     }
+    if (this.t < this.bowlerFaceUntil && !b.face) b.face = this.bowlerFace;
   }
 
   private release(): void {
@@ -653,8 +693,9 @@ export class Game {
     this.swing = { shot, press: this.ballT, err, grade: g, aim, power };
     this.audio.play('whoosh', 0.5, shot === 'drive' || shot === 'ground' || shot === 'loft' ? 1.1 : 0.85);
     if (g !== 'miss' && this.ballT < this.cT) {
-      this.rig.swing(toV(this.cP), shot, aim, this.cT - this.ballT);
+      this.swingStyle = this.rig.swing(toV(this.cP), shot, aim, this.cT - this.ballT);
     } else {
+      this.swingStyle = '';
       this.rig.swing(new THREE.Vector3(0.02, 0.45, this.cP.z || CONTACT_Z), shot, aim, DOWNSWING);
       this.ui.timing(err < 0 ? 'TOO EARLY' : 'TOO LATE', 'miss');
       if (shot === 'super') { this.superReady = false; }
@@ -693,8 +734,9 @@ export class Game {
         this.bowled = true;
         this.audio.play('stumps', 1);
         this.fx.splinters(new THREE.Vector3(0, 0.5, 0));
-        this.world.stumps.forEach((m, i) => this.stumpFly.push({ m, v: new THREE.Vector3((i - 1) * 1.5 + (this.rand() - 0.5), 2 + this.rand() * 2, 3 + this.rand() * 3), spin: new THREE.Vector3(4 + this.rand() * 6, 0, (this.rand() - 0.5) * 8) }));
-        this.world.bails.forEach(m => this.stumpFly.push({ m, v: new THREE.Vector3((this.rand() - 0.5) * 3, 4 + this.rand() * 3, 2 + this.rand() * 2), spin: new THREE.Vector3(15, 0, 12) }));
+        this.world.stumps.forEach((m, i) => this.stumpFly.push({ m, v: new THREE.Vector3((i - 1) * 1.5 + (this.rand() - 0.5), 2.5 + this.rand() * 2, 3.5 + this.rand() * 3), spin: new THREE.Vector3(9 + this.rand() * 7, 0, (this.rand() - 0.5) * 10) }));
+        this.world.bails.forEach(m => this.stumpFly.push({ m, v: new THREE.Vector3((this.rand() - 0.5) * 3, 4.5 + this.rand() * 3, 2 + this.rand() * 2), spin: new THREE.Vector3(26, 0, 19) }));
+        this.slowUntil = this.realT + 0.7;      // a beat of slow motion to watch them cartwheel
         this.ball.visible = false;
         this.out('BOWLED!');
       } else if (this.step > 0) {
@@ -709,6 +751,7 @@ export class Game {
         this.audio.play('glove', 0.8);
         this.ball.visible = false;
         if (!this.swing) this.ui.timing('LEFT IT', 'miss');
+        else { this.faceBowler('grin', 1.4); this.rig.go(KEYS.beaten, 0.3, 'ease', 0.35).then(KEYS.lookBack, 0.3, 'ease', 0.5).then(KEYS.stance, 0.4); }   // beaten: a wince and a look back at the keeper; the bowler grins
         this.stats.log.push('•');
         this.stamp('DOT BALL', 'dot');
         this.updateScore();
@@ -749,6 +792,7 @@ export class Game {
       hp = play(l, fielders, p => boxes.some(b => b.containsPoint(tmp2.set(p.x, p.y, p.z))), this.rand);
       const g = sw.grade;
       if (g === 'perfect') {
+        this.faceBowler('gasp', 1.1);
         this.combo += 2; this.stats.perfects++;
         this.slowUntil = this.realT + 0.4;
         this.audio.play(sw.shot === 'slog' || sw.shot === 'loft' ? 'batBig' : 'bat', 1);
@@ -759,8 +803,10 @@ export class Game {
       } else {
         this.combo = 0;
         this.audio.play('edge', 0.9); this.input.rumble(0.2, 0.5, 90);
+        this.rig.then(KEYS.lookBack, 0.3, 'ease', 0.4);       // the batter looks round to see where the edge went
+        this.faceBowler('grin', 1);
       }
-      const name = sw.shot === 'drive' || sw.shot === 'slog' ? '' : ' ' + (sw.shot === 'ground' ? 'DRIVE' : SHOT_LABEL[sw.shot]);
+      const name = this.swingStyle ? ' ' + STYLE_LABEL[this.swingStyle] : sw.shot === 'drive' || sw.shot === 'slog' ? '' : ' ' + (sw.shot === 'ground' ? 'DRIVE' : SHOT_LABEL[sw.shot]);
       this.ui.timing(g === 'perfect' ? `PERFECT${name}!` : g === 'good' ? `GOOD${name}` : 'EDGED!', g === 'perfect' ? 'perfect' : g === 'good' ? 'good' : 'edge');
       this.stats.bestCombo = Math.max(this.stats.bestCombo, this.combo);
       if (this.combo >= 4) this.world.wave(this.t);
@@ -851,12 +897,25 @@ export class Game {
           else if (!isMain) { faceDir(p.group, this.ball.position.x - fv.pos.x, this.ball.position.z - fv.pos.z); p.ready(this.t, fv.seed); }
         }
       } else if (fv.mode === 'dive') {
+        // 0.8.0: full-length dive, slide on along the grass, then pop back up and run off with the ball
         fv.modeT += dt;
-        p.dive(Math.min(1, fv.modeT * 2.5), fv.diveSide);
+        const m = fv.modeT;
+        if (m < 0.75) {
+          p.dive(Math.min(1, m * 2.5), fv.diveSide);
+          if (m > 0.3) {
+            const sp = 3.2 * Math.max(0, 1 - (m - 0.3) / 0.45);
+            tmp.set(c.to.x - from.x, 0, c.to.z - from.z);
+            if (tmp.lengthSq() > 1e-4) fv.pos.addScaledVector(tmp.normalize(), sp * dt);
+          }
+        } else if (m < 1.15) {
+          const u = (m - 0.75) / 0.4;
+          p.dive(1 - u * u, fv.diveSide);
+          p.pointArm(fv.diveSide > 0 ? 1 : 0, tmp.set(0, 1, 0));
+        } else { fv.mode = 'catch'; fv.modeT = 0.5; }
       } else if (fv.mode === 'catch') {
         fv.modeT += dt;
         if (fv.modeT < 0.5) { p.rest(); p.pointArm(0, tmp.set(0.2, -0.3, -1)); p.pointArm(1, tmp.set(-0.2, -0.3, -1)); }
-        else p.cheer(this.t);
+        else celebrate(p, 'fielder', fv.modeT - 0.5, fv.pos, p.group.rotation.y);
       } else if (fv.mode === 'throw') {
         fv.modeT += dt;
         p.throwBall(Math.min(1, fv.modeT / 0.45));
@@ -916,7 +975,7 @@ export class Game {
         this.fx.confetti(end.clone().setY(2), 40);
         this.umpSignal = 'six';
         this.bowlerMood = 'despair';
-        this.rig.go(KEYS.raise, 0.35, 'ease', 0.8).then(KEYS.stance, 0.5); this.rig.bounce = 1;
+        this.rig.go(KEYS.raise, 0.35, 'ease', 0.3).then(KEYS.twirl, 0.22).then(KEYS.raise, 0.22, 'ease', 0.5).then(KEYS.stance, 0.5); this.rig.bounce = 1;
         this.stats.coins += 5;
         this.toAfter(sw.shot === 'super' ? 3.2 : 2.6);
       }
@@ -1295,6 +1354,8 @@ export class Game {
   // ---------------------------------------------------------------- the camera
 
   private render(dt: number): void {
+    const ph = this.phase;
+    this.cast.lookAt = (ph === 'ball' || ph === 'hit' || ph === 'after') && this.ball.visible ? this.ball.position : null;
     const cam = this.camera;
     const want = tmp, look = tmp2;
     if (this.camOverride) { cam.position.copy(this.camOverride.pos); cam.lookAt(this.camOverride.look); return; }

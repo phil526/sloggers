@@ -100,7 +100,7 @@ export class UI implements UIHooks {
       el.append(menu);
       el.append(h('div', 'coins-line', `<span class="coin"></span> ${game.coinsTotal} COINS`));
       if (IS_XBOX) el.append(h('div', 'note', 'HOLD THE MENU BUTTON, THEN CHOOSE "USE GAME CONTROLS" IF THE CONTROLLER MOVES A POINTER.<br>HOLD THE VIEW BUTTON FOR FULL SCREEN.'));
-      el.append(h('div', 'note small', 'Prototype 0.7 · working title'));
+      el.append(h('div', 'note small', 'Prototype 0.8 · working title'));
     } else if (s === 'pick') {
       el.append(h('h2', '', 'PICK YOUR BOWLER'));
       const beaten = game.beaten();

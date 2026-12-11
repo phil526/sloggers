@@ -542,8 +542,22 @@ export class Scenery {
   }
   fetch(at: THREE.Vector3): void {
     if (!this.dog) return;
-    this.dogGoal = at.clone().setY(0); this.dogBack = 0;
+    this.dogGoal = at.clone().setY(0); this.dogBack = 0; this.dogPath.length = 0;
   }
+  /** A crowd moment (0.8.0): the dog gets loose and zig-zags across the outfield, then trots home. Returns false
+   *  if there is no dog here or it is busy. */
+  invade(rand: () => number): boolean {
+    if (!this.dog) return false;
+    const a0 = Math.atan2(this.dogHome.x - FIELD_CENTRE.x, -(this.dogHome.z - FIELD_CENTRE.z));
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i < 5; i++) {
+      const a = a0 + (i - 2) * 0.35 + (rand() - 0.5) * 0.2, r = 30 + (i % 2) * 14 + rand() * 6;
+      pts.push(new THREE.Vector3(FIELD_CENTRE.x + Math.sin(a) * r, 0, FIELD_CENTRE.z - Math.cos(a) * r));
+    }
+    this.dogGoal = pts.shift()!; this.dogPath = pts; this.dogBack = 0;
+    return true;
+  }
+  private dogPath: THREE.Vector3[] = [];
 
   addTree(m: THREE.Object3D, scale: number): void {
     this.trees.push({ m, r: 2.2 * scale, h: 5.5 * scale, shake: 0, seed: hash(m.position.x + m.position.z) * 6, base: m.rotation.z });
@@ -593,6 +607,8 @@ export class Scenery {
         d.position.addScaledVector(v.normalize(), Math.min(dist, sp * dt));
         d.rotation.y = Math.atan2(v.x, v.z);
         d.position.y = Math.abs(Math.sin(t * 16)) * 0.08;
+      } else if (this.dogGoal && this.dogPath.length) {
+        this.dogGoal = this.dogPath.shift()!;            // on the pitch: on to the next zig or zag
       } else if (this.dogGoal) {
         this.dogBack += dt;
         d.position.y = Math.abs(Math.sin(t * 8)) * 0.15;              // a happy bounce
