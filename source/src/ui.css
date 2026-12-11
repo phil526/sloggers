@@ -196,6 +196,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #1e6b2e; tou
   .stat-big small { font-size: 22px; }
   .stats div { font-size: 17px; padding: 4px; }
   .panel { padding: 10px 14px; gap: 6px; }
+  .panel.opts { width: min(780px, 96vw); display: grid; grid-template-columns: 1fr 1fr; }
+  .opt { padding: 6px 10px; font-size: 14px; }
+  .opt .val b { min-width: 78px; }
   .cards { flex-wrap: nowrap; }
   .card { width: 220px; padding: 8px 10px; }
   .card-face { width: 60px; height: 60px; }

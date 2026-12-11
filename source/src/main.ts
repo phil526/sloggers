@@ -1,6 +1,7 @@
 // SLOGGERS (working title): an arcade cricket batting game. Camera behind the batter, cute toy cricketers in the
 // RUSH HOUR style, three bowlers with tricks, sixes that smash things.
 
+import { personaIdle } from './render/idles';
 import * as THREE from 'three';
 import { Assets } from './render/assets';
 import { World } from './render/world';
@@ -11,7 +12,7 @@ import { Game } from './game';
 import { UI } from './ui';
 import { DOWNSWING } from './sim/physics';
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const q = new URLSearchParams(location.search);
 
 async function boot(): Promise<void> {
@@ -57,7 +58,7 @@ async function boot(): Promise<void> {
   addEventListener('resize', fit);
   fit();
 
-  (window as unknown as Record<string, unknown>).__slg = { game, ui, input, world, assets, renderer, camera, fx, audio, VERSION };
+  (window as unknown as Record<string, unknown>).__slg = { game, ui, input, world, assets, renderer, camera, fx, audio, VERSION, idles: personaIdle };
   pre?.remove();
 
   const auto = q.get('autostart');

@@ -2,3 +2,4 @@ node_modules/
 source/dist/
 source/out/
 __pycache__/
+source/tools/rider3d/generated/

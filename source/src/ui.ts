@@ -13,8 +13,8 @@ import type { Audio } from './audio/audio';
 export const ARCADE = /^(phil526\.github\.io|(www\.)?trocaderoarcade\.com)$/.test(location.hostname) || /[?&]arcade\b/.test(location.search);
 export function goToArcade(): void { setTimeout(() => { location.href = 'https://phil526.github.io/'; }, 200); }
 
-export interface Settings { sound: number; crowd: number; vibration: boolean; touch: 'joystick' | 'dpad'; marker: boolean; pace: 'gentle' | 'normal' | 'spicy' }
-const DEFAULTS: Settings = { sound: 8, crowd: 7, vibration: true, touch: 'joystick', marker: true, pace: 'normal' };
+export interface Settings { sound: number; crowd: number; music: number; vibration: boolean; touch: 'joystick' | 'dpad'; marker: boolean; pace: 'gentle' | 'normal' | 'spicy' }
+const DEFAULTS: Settings = { sound: 8, crowd: 7, music: 6, vibration: true, touch: 'joystick', marker: true, pace: 'normal' };
 const PACE = { gentle: 0.76, normal: 0.9, spicy: 1.05 };
 
 type Screen = 'title' | 'pick' | 'howto' | 'settings' | 'pause' | 'results' | 'shop' | 'none';
@@ -63,6 +63,7 @@ export class UI implements UIHooks {
     const s = this.settings;
     this.audio.setVolume(s.sound / 10);
     this.audio.setCrowd(s.crowd / 10);
+    this.audio.setMusic(s.music / 10);
     this.input.vibrate = s.vibration;
     if (this.game) { this.game.ease = PACE[s.pace]; this.game.aidMarker = s.marker; }
     this.touchEl.classList.toggle('dpad', s.touch === 'dpad');
@@ -97,7 +98,7 @@ export class UI implements UIHooks {
       el.append(menu);
       el.append(h('div', 'coins-line', `<span class="coin"></span> ${game.coinsTotal} COINS`));
       if (IS_XBOX) el.append(h('div', 'note', 'HOLD THE MENU BUTTON, THEN CHOOSE "USE GAME CONTROLS" IF THE CONTROLLER MOVES A POINTER.<br>HOLD THE VIEW BUTTON FOR FULL SCREEN.'));
-      el.append(h('div', 'note small', 'Prototype 0.5 · working title'));
+      el.append(h('div', 'note small', 'Prototype 0.6 · working title'));
     } else if (s === 'pick') {
       el.append(h('h2', '', 'PICK YOUR BOWLER'));
       const beaten = game.beaten();
@@ -149,6 +150,7 @@ export class UI implements UIHooks {
       };
       opt('Sound', () => String(st.sound), d => { st.sound = Math.max(0, Math.min(10, st.sound + d)); });
       opt('Crowd', () => String(st.crowd), d => { st.crowd = Math.max(0, Math.min(10, st.crowd + d)); });
+      opt('Music', () => String(st.music), d => { st.music = Math.max(0, Math.min(10, st.music + d)); });
       opt('Vibration', () => st.vibration ? 'ON' : 'OFF', () => { st.vibration = !st.vibration; });
       opt('Touch controls', () => st.touch === 'joystick' ? 'JOYSTICK' : 'D-PAD', () => { st.touch = st.touch === 'joystick' ? 'dpad' : 'joystick'; });
       opt('Bounce marker', () => st.marker ? 'ON' : 'OFF', () => { st.marker = !st.marker; });

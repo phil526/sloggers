@@ -7,6 +7,8 @@ import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { Assets } from './assets';
 import { Person, Puppet, type PuppetPose } from './people';
+import { personaIdle } from './idles';
+import { FaceKit, type Mood } from './faces';
 import { type Fielder, fieldPositions, type BowlerDef } from '../sim/physics';
 
 const tv = new THREE.Vector3();
@@ -30,6 +32,8 @@ export class CastPuppet {
   private readonly thigh: THREE.Vector3[];
   private readonly shoulder: THREE.Vector3[];
 
+  face: FaceKit | null = null;
+
   constructor(readonly toy: Person, readonly puppet: Puppet) {
     toy.group.add(puppet.group);
     toy.root.visible = false;                 // still moved every frame: it drives the puppet
@@ -42,9 +46,12 @@ export class CastPuppet {
   }
 
   /** Build the puppet's pose from the toy's parts, in the group's space (both share it). */
-  sync(): void {
+  sync(time = 0, gasp = false): void {
     const t = this.toy, P = this.pose, r = this.puppet.rest;
+    const mood: Mood = t.face || (gasp ? 'gasp' : '');
+    t.face = '';
     if (!t.group.visible) return;
+    this.face?.update(time, mood);
     t.group.updateMatrixWorld(true);
     inv.copy(t.group.matrixWorld).invert();
     const hipQ = t.root.quaternion;
@@ -72,7 +79,7 @@ export class CastPuppet {
       if (arm) {
         ca.set(0, 0, 0); arm.localToWorld(ca).applyMatrix4(inv);
         cb.copy(t.armRest[i]).multiplyScalar(t.armLen); arm.localToWorld(cb).applyMatrix4(inv);
-        P.hands[i].subVectors(cb, ca).multiplyScalar(this.armS).add(cc);
+        P.hands[i].subVectors(cb, ca).multiplyScalar(this.armS * Math.max(0.35, t.reachK[i])).add(cc);
       } else P.hands[i].copy(cc).add(tv.set(side * 0.1, -0.55, 0));
       // elbows bend out and back
       P.elbows[i].copy(cc).lerp(P.hands[i], 0.5).add(tv.set(side * 0.35, -0.25, 0.45).applyQuaternion(P.torso));
@@ -81,18 +88,32 @@ export class CastPuppet {
   }
 }
 
+/** Lambert materials for the Tripo cast, one per model and tint (the nine fielders share one model, gently tinted). */
+const tripoMats = new Map<string, THREE.MeshLambertMaterial>();
+const FIELDER_TINT: Record<string, number> = { fielder: 0xffffff, fielder_b: 0xfff4ea, fielder_c: 0xf1f3ff };
+
 /** A skinned cast member for `toy` from the model `key`, sized to the toy, or null without the model. */
 function dress(assets: Assets, key: string, toy: Person, height?: number): CastPuppet | null {
-  const src = key === 'batter' ? assets.batterModel?.scene : assets.castModels.get(key);
+  const tk = key.startsWith('fielder') ? 'fielder' : key;
+  const tm = key === 'batter' ? undefined : assets.tripoModels.get(tk);
+  const src = key === 'batter' ? assets.batterModel?.scene : tm?.scene ?? assets.castModels.get(key);
   if (!src) return null;
   const scene = SkeletonUtils.clone(src);
   scene.scale.set(1, 1, 1); scene.rotation.set(0, 0, 0);     // the batter's own Puppet may have turned/scaled the original
   let modelH = 1.5;
   if (key !== 'batter') { const bb = new THREE.Box3().setFromObject(scene); modelH = Math.max(0.5, bb.max.y - bb.min.y); }
-  const p = key === 'batter'
-    ? new Puppet(scene, assets.batterModel!.texture, height ?? 1.72)
-    : new Puppet(scene, null, height ?? toy.height, modelH, castMaterial());
-  return p.ok ? new CastPuppet(toy, p) : null;
+  let p: Puppet;
+  if (key === 'batter') p = new Puppet(scene, assets.batterModel!.texture, height ?? 1.72);
+  else if (tm) {
+    const mk = key + ':' + tk;
+    let m = tripoMats.get(mk);
+    if (!m) { m = new THREE.MeshLambertMaterial({ map: tm.texture, color: FIELDER_TINT[key] ?? 0xffffff }); tripoMats.set(mk, m); }
+    p = new Puppet(scene, tm.texture, height ?? toy.height, modelH, m);
+  } else p = new Puppet(scene, null, height ?? toy.height, modelH, castMaterial());
+  if (!p.ok) return null;
+  const c = new CastPuppet(toy, p);
+  if (tm) c.face = FaceKit.make(tk, p.bone('head'), Math.random());
+  return c;
 }
 
 /** A soft round shadow under someone, for those outside the sun's shadow map (it only covers the middle). */
@@ -190,7 +211,15 @@ export class Cast {
   }
 
   /** Copy every toy's pose onto its 3D character: call once a frame, after all the posing. */
-  sync(): void { for (const p of this.puppets) p.sync(); }
+  sync(): void {
+    const now = performance.now() / 1000;
+    const gasp = now < this.gaspUntil;
+    for (const p of this.puppets) p.sync(now, gasp);
+  }
+
+  private gaspUntil = 0;
+  /** Everyone's mouth drops open for `s` seconds (a big hit is in the air). */
+  gasp(s = 0.4): void { this.gaspUntil = Math.max(this.gaspUntil, performance.now() / 1000 + s); }
 
   /** Data for the simulation: where the fielders stand now. */
   fieldData(): Fielder[] { return this.fielders.map(f => ({ id: f.data.id, pos: { x: f.pos.x, y: 0, z: f.pos.z } })); }
@@ -222,7 +251,7 @@ export class Cast {
           p.run(t + f.seed, 0.6);
         } else {
           faceDir(p.group, -f.pos.x * 0.6, -f.pos.z - 1);
-          if (crouch) p.ready(t, f.seed); else p.idle(t, f.seed);
+          if (crouch) p.ready(t, f.seed); else personaIdle(p, 'fielder', t, f.seed);
         }
       }
       p.group.position.copy(f.pos);
@@ -234,6 +263,7 @@ export class Cast {
   updateKeeper(t: number, mode: 'crouch' | 'stand' | 'take' | 'cheer', k = 0): void {
     const p = this.keeper; if (!p) return;
     if (mode === 'cheer') { p.cheer(t); return; }
+    if (mode === 'stand') { personaIdle(p, 'keeper', t, 0.4); p.group.position.copy(this.keeperHome); p.group.rotation.y = 0; return; }
     p.rest();
     const rise = mode === 'crouch' ? 0 : mode === 'take' ? 0.6 + k * 0.4 : 1;
     p.root.position.y = p.hipJoint.y * (0.62 + 0.38 * rise);
@@ -250,6 +280,7 @@ export class Cast {
 
   updateUmpire(t: number, signal: 'none' | 'out' | 'four' | 'six'): void {
     const p = this.umpire; if (!p) return;
+    if (signal === 'none') { personaIdle(p, 'umpire', t, 0.8); return; }
     p.idle(t, 3);
     if (signal === 'out') p.pointArm(1, tv.set(0.1, 1, -0.2));
     else if (signal === 'six') { p.pointArm(0, tv.set(-0.1, 1, 0)); p.pointArm(1, tv.set(0.1, 1, 0)); }

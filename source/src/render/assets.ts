@@ -90,12 +90,14 @@ export class Assets {
   batterModel: { scene: THREE.Object3D; texture: THREE.Texture | null } | null = null;
   /** The cast as skinned Blender characters (tools/blender/make_cast.py): slg_cast_<key>.glb scenes by key. */
   readonly castModels = new Map<string, THREE.Object3D>();
+  /** The cast as Tripo-made, Tripo-rigged characters (0.6.0): slg_tripo_<key>.glb + .jpg, by key. Preferred over castModels. */
+  readonly tripoModels = new Map<string, { scene: THREE.Object3D; texture: THREE.Texture | null }>();
 
   async load(onProgress: (f: number) => void = () => {}): Promise<void> {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
     const parse = (u: string) => fetchBytes(u).then(buf => new Promise<GLTF>((resolve, reject) => loader.parse(buf, '', resolve, reject)));
-    const names = Object.keys(files).map(k => k.split('/').pop()!).filter(n => n.endsWith('.glb') && !n.startsWith('slg_character_'));
+    const names = Object.keys(files).map(k => k.split('/').pop()!).filter(n => n.endsWith('.glb') && !n.startsWith('slg_character_') && !n.startsWith('slg_tripo_'));
     const castNames = names.filter(n => n.startsWith('slg_cast_'));
     let done = 0;
     await Promise.all(names.map(async n => {
@@ -121,6 +123,16 @@ export class Assets {
         this.batterModel = { scene: g.scene, texture };
       } catch (e) { this.errors.push('batter model: ' + e); }
     }
+    const tripo = Object.keys(files).map(k => k.split('/').pop()!).filter(n => n.startsWith('slg_tripo_') && n.endsWith('.glb'));
+    await Promise.all(tripo.map(async n => {
+      const key = n.slice(10, -4), tu = url(`slg_tripo_${key}.jpg`);
+      try {
+        const [g, img] = await Promise.all([parse(url(n)!), tu ? loadImage(tu) : Promise.resolve(null)]);
+        let texture: THREE.Texture | null = null;
+        if (img) { texture = new THREE.Texture(img); texture.flipY = false; texture.colorSpace = THREE.SRGBColorSpace; texture.anisotropy = 4; texture.needsUpdate = true; }
+        this.tripoModels.set(key, { scene: g.scene, texture });
+      } catch (e) { this.errors.push(n + ': ' + e); }
+    }));
     onProgress(1);
   }
 

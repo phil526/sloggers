@@ -14,6 +14,16 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.6.0 (11 Dec 2026): Tripo cast, faces, idles, ElevenLabs sound and music
+
+- Characters: six Tripo Studio models made in Philip's own Tripo account (HD multiview, Auto Rig), files
+  assets/models/slg_tripo_<key>.{glb,jpg}; tools/tripo/add_joints.py adds bones Tripo leaves out of the skin.
+  cast.ts prefers assets.tripoModels, the Blender cast is the fallback.
+- Faces (src/render/faces.ts, faces-data.ts): painted eye/lid/mouth decals per character, moods blink/grin/gasp/pout
+  (gasp while a big hit is in the air, grin when cheering, pout in despair). Idles (src/render/idles.ts): one personality idle per character.
+- Sound: see tools/audio/README.md. Ground beds follow the bowler (Ravi seaside, Tilly village, Nana stadium),
+  music menu/match/boss with crossfades, ducked under the win/lose sting. Settings has a Music volume (default 6).
+
 ## 0.2.0 (10 Dec 2026): the ten gameplay ideas
 - Shots by direction: `shotFor(slog, vert)` in physics.ts. SWING + up = LOFT, + down = ALONG THE GROUND; SLOG + down = SCOOP. Batter poses in batter.ts `contactKey` and `KEYS.follow*`.
 - Footwork: E / Q, pad RB / LB, touch STEP IN / BACK. `Game.doStep` moves `rig.spot` and the contact point (`crossAt`); missing after stepping in = STUMPED.

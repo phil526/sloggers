@@ -1,8 +1,15 @@
-// Every sound is worked out in code when the game starts (nothing recorded yet): the bat, the bounce, stumps,
-// gloves, glass, a car alarm, the crowd and the menu tick and three-bell chime shared with PALAX.
+// Sounds. Every effect is first worked out in code when the game starts, so there is sound from the first press; then
+// the recorded ElevenLabs takes in assets/audio (0.6.0) are decoded and swapped in as they arrive: effects (sfx/),
+// a looping bed for each ground (amb/) and music for the menu, a match and the Nana boss match (music/). The menu tick
+// and three-bell chime stay the PALAX ones, made in code.
 
 import { type Buf, SR, amp, clang, decay, fade, filt, fm, grains, hump, line, mix, noise, norm, osc, pluck, rng, slide } from './palaxdsp';
 import { menuTick, menuChime, CHIME_LEVEL } from './chimes';
+import { fetchBytes } from '../render/assets';
+
+const recorded = import.meta.glob('../../assets/audio/*/*.mp3', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
+export type Bed = 'village' | 'seaside' | 'stadium';
+export type Track = 'menu' | 'match' | 'boss';
 
 export type Sfx = 'bat' | 'batBig' | 'edge' | 'bounce' | 'stumps' | 'glove' | 'whoosh' | 'cheer' | 'roar' | 'groan' | 'ooh' | 'applause' |
   'glass' | 'alarm' | 'pop' | 'thud' | 'fire' | 'coin' | 'tick' | 'chime' | 'win' | 'lose' | 'beep' | 'super' | 'release' | 'heart';
@@ -49,8 +56,19 @@ export class Audio {
   private master: GainNode | null = null;
   private amb: AudioBufferSourceNode | null = null;
   private ambGain: GainNode | null = null;
+  private ambSynth: GainNode | null = null;
+  private ambRec: GainNode | null = null;
   volume = 0.8;
   crowdVolume = 0.8;
+  musicVolume = 0.6;
+  private musicGain: GainNode | null = null;
+  private recBeds = new Map<string, AudioBuffer>();
+  private recMusic = new Map<string, AudioBuffer>();
+  private bed: { key: string; src: AudioBufferSourceNode; g: GainNode } | null = null;
+  private song: { key: string; src: AudioBufferSourceNode; g: GainNode } | null = null;
+  private wantBed: Bed = 'village';
+  private wantSong: Track | null = 'menu';
+  private duckUntil = 0;
 
   /** Called on every press: browsers (and Edge on Xbox) only allow sound after the player has done something. */
   unlock(): void {
@@ -63,11 +81,72 @@ export class Audio {
         for (const [k, b] of Object.entries(raw) as [Sfx, Buf][]) {
           const ab = this.ctx.createBuffer(1, b.length, SR); ab.copyToChannel(b as Float32Array<ArrayBuffer>, 0); this.bufs[k] = ab;
         }
+        this.musicGain = this.ctx.createGain(); this.musicGain.gain.value = this.musicVolume * 0.55; this.musicGain.connect(this.master);
         this.startAmbience();
+        void this.loadRecorded();
       }
       if (this.ctx.state !== 'running') void this.ctx.resume();
     } catch { /* no sound on this device */ }
   }
+
+  /** Decode the ElevenLabs takes and swap them in; anything that fails keeps its made-in-code sound. */
+  private async loadRecorded(): Promise<void> {
+    const ctx = this.ctx!;
+    await Promise.all(Object.entries(recorded).map(async ([path, u]) => {
+      const parts = path.split('/'), dir = parts[parts.length - 2], name = parts[parts.length - 1].replace(/\.mp3$/, '');
+      try {
+        const bytes = await fetchBytes(u);
+        const buf = await new Promise<AudioBuffer>((res, rej) => { const p = ctx.decodeAudioData(bytes, res, rej); if (p && p.catch) p.catch(rej); });
+        if (dir === 'sfx') { if (name in this.bufs) this.bufs[name as Sfx] = buf; }
+        else if (dir === 'amb') { this.recBeds.set(name.replace(/^amb_/, ''), buf); this.refresh(); }
+        else if (dir === 'music') { this.recMusic.set(name.replace(/^music_/, ''), buf); this.refresh(); }
+      } catch { /* keep the made-in-code sound */ }
+    }));
+  }
+
+  /** The ground's background bed and the music that goes with this screen (null = no music). */
+  setScene(bed: Bed, song: Track | null): void { this.wantBed = bed; this.wantSong = song; this.refresh(); }
+
+  /** Pull the music down for a moment (under a win or lose jingle). */
+  duck(sec: number): void {
+    const ctx = this.ctx; if (!ctx || !this.song) return;
+    this.duckUntil = ctx.currentTime + sec;
+    const g = this.song.g.gain; g.cancelScheduledValues(ctx.currentTime); g.setTargetAtTime(0.25, ctx.currentTime, 0.08); g.setTargetAtTime(1, this.duckUntil, 0.6);
+  }
+
+  private loop(buf: AudioBuffer, out: AudioNode, fadeIn: number): { src: AudioBufferSourceNode; g: GainNode } {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+    // skip the few milliseconds of encoder padding at each end of an mp3 so the loop has no gap
+    src.loopStart = Math.min(0.03, buf.duration / 4); src.loopEnd = Math.max(src.loopStart + 0.1, buf.duration - 0.03);
+    const g = ctx.createGain(); g.gain.value = 0; g.gain.setTargetAtTime(1, ctx.currentTime, fadeIn / 3);
+    src.connect(g); g.connect(out); src.start(0, src.loopStart);
+    return { src, g };
+  }
+
+  private fadeOut(n: { src: AudioBufferSourceNode; g: GainNode }, sec: number): void {
+    const ctx = this.ctx!;
+    n.g.gain.cancelScheduledValues(ctx.currentTime); n.g.gain.setTargetAtTime(0, ctx.currentTime, sec / 3);
+    try { n.src.stop(ctx.currentTime + sec + 0.2); } catch { /* already stopped */ }
+  }
+
+  private refresh(): void {
+    const ctx = this.ctx; if (!ctx || !this.ambGain || !this.musicGain) return;
+    const bb = this.recBeds.get(this.wantBed);
+    if (bb && this.bed?.key !== this.wantBed) {
+      if (this.bed) this.fadeOut(this.bed, 1.5);
+      if (this.amb) { const a = this.amb; this.amb = null; this.ambSynth?.gain.setTargetAtTime(0, ctx.currentTime, 0.4); try { a.stop(ctx.currentTime + 2); } catch { /* */ } }
+      this.bed = { key: this.wantBed, ...this.loop(bb, this.ambRec!, 1.5) };
+    }
+    const sk = this.wantSong, sb = sk ? this.recMusic.get(sk) : undefined;
+    if (!sk && this.song) { this.fadeOut(this.song, 1.2); this.song = null; }
+    else if (sk && sb && this.song?.key !== sk) {
+      if (this.song) this.fadeOut(this.song, 1.2);
+      this.song = { key: sk, ...this.loop(sb, this.musicGain, 1.2) };
+    }
+  }
+
+  setMusic(v: number): void { this.musicVolume = v; if (this.musicGain) this.musicGain.gain.value = v * 0.55; }
 
   setVolume(v: number): void { this.volume = v; if (this.master) this.master.gain.value = v; }
   private boost = 0;
@@ -108,7 +187,8 @@ export class Audio {
     const buf = ctx.createBuffer(1, loop.length - x, SR); buf.copyToChannel(loop.subarray(0, loop.length - x) as Float32Array<ArrayBuffer>, 0);
     this.amb = ctx.createBufferSource(); this.amb.buffer = buf; this.amb.loop = true;
     this.ambGain = ctx.createGain(); this.ambGain.gain.value = 0.18 * this.crowdVolume;
-    this.amb.connect(this.ambGain); this.ambGain.connect(this.master!);
+    this.ambSynth = ctx.createGain(); this.ambRec = ctx.createGain(); this.ambRec.gain.value = 1.6;
+    this.amb.connect(this.ambSynth); this.ambSynth.connect(this.ambGain); this.ambRec.connect(this.ambGain); this.ambGain.connect(this.master!);
     this.amb.start();
   }
 }

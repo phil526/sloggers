@@ -25,6 +25,10 @@ export class Person {
   readonly armLen: number;
   readonly legLen: number;
   readonly height: number;
+  /** How far each hand reaches along its arm (1 = straight). Only the 3D puppets use it: they bend the elbow. */
+  readonly reachK = [1, 1];
+  /** The face this pose asks for (3D faces read it once a frame, then clear it): cheer grins, despair pouts. */
+  face: '' | 'grin' | 'pout' | 'gasp' = '';
 
   constructor(set: PartSet, mat: THREE.Material, scale = 1) {
     const P = set.parts;
@@ -78,6 +82,7 @@ export class Person {
     this.body.rotation.set(0, 0, 0);
     for (const l of this.legs) l?.rotation.set(0, 0, 0);
     for (const a of this.arms) a?.quaternion.identity();
+    this.reachK[0] = this.reachK[1] = 1;
     return this;
   }
 
@@ -85,6 +90,7 @@ export class Person {
   pointArm(i: number, dir: THREE.Vector3): void {
     const a = this.arms[i]; if (!a) return;
     a.quaternion.setFromUnitVectors(this.armRest[i], tmpV.copy(dir).normalize());
+    this.reachK[i] = 1;
   }
 
   /** Point an arm at a point given in the person's own space (the group's). */
@@ -95,7 +101,9 @@ export class Person {
     tmpM.copy(this.body.matrixWorld).invert();
     tmpV2.copy(p).applyMatrix4(this.group.matrixWorld).applyMatrix4(tmpM);
     tmpV2.sub(this.shoulder[i]);
+    const k = Math.min(1, tmpV2.length() / Math.max(0.1, this.armLen));
     this.pointArm(i, tmpV2);
+    this.reachK[i] = k;
   }
 
   // ---------------------------------------------------------------- common movements (t in seconds)
@@ -135,6 +143,7 @@ export class Person {
   /** Arms up and a hop (k 0..1 through the hop). */
   cheer(t: number, seed = 0): void {
     this.rest();
+    this.face = 'grin';
     const hop = Math.max(0, Math.sin(t * 9 + seed)) * 0.12;
     this.root.position.y = this.hipJoint.y + hop;
     this.pointArm(0, tmpV.set(-0.45, 1, Math.sin(t * 9 + seed) * 0.3));
@@ -153,6 +162,7 @@ export class Person {
   /** Hands on head (a six went over him, or a dropped catch). */
   despair(t: number): void {
     this.rest();
+    this.face = 'pout';
     this.body.rotation.x = -0.12 + Math.sin(t * 2) * 0.03;
     this.pointArm(0, tmpV.set(0.35, 0.75, -0.25));
     this.pointArm(1, tmpV.set(-0.35, 0.75, -0.25));
@@ -386,6 +396,9 @@ export class Puppet {
       this.reach(upper, fore, hand, t.hands[s], t.elbows[s]);
     }
   }
+
+  /** The skeleton bone for a joint key ('head', 'lHand', ...), or null. */
+  bone(key: string): THREE.Bone | null { return this.idx[key] === undefined ? null : this.bones[this.idx[key]]; }
 
   joint(key: string, out = new THREE.Vector3()): THREE.Vector3 { return this.idx[key] === undefined ? out.set(0, 0, 0) : this.pos(key, out); }
 }
