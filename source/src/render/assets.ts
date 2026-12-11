@@ -10,6 +10,8 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 const files = import.meta.glob('../../assets/models/*.{glb,jpg}', { eager: true, query: '?url', import: 'default' }) as Record<string, string>;
 const url = (name: string) => Object.entries(files).find(([k]) => k.endsWith('/' + name))?.[1];
 import goldMatcapUrl from '../../assets/rh_matcap_gold.jpg?url';
+import motionsUrl from '../../assets/anim/slg_motions.bin?url';
+import { parseMotions, setMotions } from './motions';
 
 export async function fetchBytes(u: string): Promise<ArrayBuffer> {
   if (u.startsWith('data:')) {
@@ -123,6 +125,7 @@ export class Assets {
         this.batterModel = { scene: g.scene, texture };
       } catch (e) { this.errors.push('batter model: ' + e); }
     }
+    try { setMotions(parseMotions(await fetchBytes(motionsUrl))); } catch (e) { this.errors.push('motions: ' + e); }
     const tripo = Object.keys(files).map(k => k.split('/').pop()!).filter(n => n.startsWith('slg_tripo_') && n.endsWith('.glb'));
     await Promise.all(tripo.map(async n => {
       const key = n.slice(10, -4), tu = url(`slg_tripo_${key}.jpg`);

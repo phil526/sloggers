@@ -14,6 +14,26 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.9.0 (11 Dec 2026): real motion clips (Tripo)
+
+- 14 of Tripo Studio's ready-made motions (free to apply; custom AI motions cost 20 credits) applied to the umpire
+  in Philip's Tripo account (Animate > Preset), exported as one GLB (Export > GLB, skeleton on, Number of Animations
+  > Select All, stay in place on): cheer, football_catch, run, laugh_01, warm_up, walk, clap, pitch_baseball,
+  frustrated_01, idle, jump, dance_02, dive, defeat_02 (baked as 'defeat').
+- tools/tripo/bake_motions.py <export.glb> assets/anim/slg_motions.bin 15 8: 22 body bones, 15 fps, loops cut at
+  8 s (they wrap with a 0.45 s blend), ~200 KB. Stores each bone's WORLD rotation relative to the bind pose plus
+  the hips offset / hip height, so it fits any rig.
+- src/render/motions.ts loads it; Puppet.motion() (people.ts) retargets by Mixamo bone name (spines by order, so the
+  Meshy batter works too) with a per-bone turn that lines up rest directions, and slerps over the hand-made pose.
+- Person.play(name, t) asks for a clip this frame; CastPuppet blends layers (0.2 s in, 0.25 s out, cross-fades).
+  The toys keep their hand-made poses (fallback). Hero batter's shots stay hand-keyed.
+- Where: fielders run (chase + walk back), idle / warm_up between balls, football_catch (leap timed so hands meet
+  the ball at clip 1.1 s), dive (clip 1.35-2.7 s), pitch_baseball throw (release at clip 1.8 s = modeT 0.3; ball
+  sits in the 3D right palm), cheer / jump after a catch, frustrated_01 on a drop; bowlers: run-off, Ravi aeroplane
+  then cheer, Tilly dance_02, Nana clap; despair Ravi frustrated_01, Tilly defeat, Nana laugh_01; keeper clap +
+  idle; umpire idle; non-striker run + idle; menu stage Ravi warm_up, batter idle, Tilly dance_02, Nana clap.
+- Test: ?clip=name (whole menu stage plays it) or ?clip=name@1.8 (held at 1.8 s).
+
 ## 0.8.0 (11 Dec 2026): animations
 
 - Shot library (batter.ts styleFor/contactKey/KEYS.follow*): PULL and CUT for balls above ~1 m (cut when aiming

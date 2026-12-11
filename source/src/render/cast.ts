@@ -10,6 +10,7 @@ import { Person, Puppet, type PuppetPose } from './people';
 import { personaIdle } from './idles';
 import { FaceKit, type Mood } from './faces';
 import { toonMaterial, addOutline } from './toon';
+import { motions, type MotionClip } from './motions';
 import { type Fielder, fieldPositions, type BowlerDef } from '../sim/physics';
 
 const tv = new THREE.Vector3();
@@ -40,6 +41,9 @@ export class CastPuppet {
   private sq = 0; private sqV = 0; private lastY = NaN; private lastVy = 0; private lastT = 0;
   private readonly headQ = new THREE.Quaternion();
   private readonly headOff: THREE.Vector3;
+  /** Motion clips playing (0.9.0): the newest last; each fades in over the ones below, then they drop away. */
+  private readonly layers: { clip: MotionClip; t: number; w: number }[] = [];
+  private layerT = 0;
 
   constructor(readonly toy: Person, readonly puppet: Puppet) {
     toy.group.add(puppet.group);
@@ -129,8 +133,44 @@ export class CastPuppet {
       P.elbows[i].copy(cc).lerp(P.hands[i], 0.5).add(tv.set(side * 0.35, -0.25, 0.45).applyQuaternion(P.torso));
     }
     this.puppet.pose(P);
+    this.motion(time);
+  }
+
+  /** Blend the toy's chosen clip (toy.play) over the pose: fade in over ~0.2 s, cross-fade on a change, fade out. */
+  private motion(time: number): void {
+    const lib = motions; if (!lib) return;
+    const t = this.toy, Ls = this.layers;
+    const want = t.clipName ? lib.clips.get(t.clipName) ?? null : null;
+    if (!time) {                // a mid-frame look (palmOf): show the clips as they stand, change nothing
+      const top = Ls[Ls.length - 1];
+      if (top && want === top.clip) top.t = t.clipT;
+      if (Ls.length) this.puppet.motion(lib, Ls);
+      return;
+    }
+    const fresh = !!time && (!this.layerT || time - this.layerT > 0.5);   // first frame, or back after a while away
+    const dt = time && !fresh ? Math.min(0.1, Math.max(0, time - this.layerT)) : 0;
+    if (time) this.layerT = time;
+    if (fresh) Ls.length = 0;
+    let top = Ls[Ls.length - 1];
+    if (want) {
+      if (!top || top.clip !== want) {
+        if (Ls.length >= 2) Ls.shift();
+        top = { clip: want, t: t.clipT, w: 0 }; Ls.push(top);
+        if (fresh) top.w = 1;                                   // no fade in from a pose nobody saw
+      }
+      top.t = t.clipT;
+      top.w = Math.min(1, top.w + dt / 0.2);
+      if (top.w >= 1 && Ls.length > 1) Ls.splice(0, Ls.length - 1);
+    } else if (Ls.length) {
+      for (const L of Ls) L.w = Math.max(0, L.w - dt / 0.25);
+      while (Ls.length && Ls[Ls.length - 1].w <= 0) Ls.pop();
+      if (Ls.length) Ls.splice(0, Ls.length - 1);
+    }
+    if (Ls.length) this.puppet.motion(lib, Ls);
   }
 }
+
+const MENU_CLIPS: Record<string, string> = { ravi: 'warm_up', batter: 'idle', tilly: 'dance_02', nana: 'clap' };
 
 /** Lambert materials for the Tripo cast, one per model and tint (the nine fielders share one model, gently tinted). */
 const tripoMats = new Map<string, THREE.Material>();
@@ -262,7 +302,7 @@ export class Cast {
     for (const p of this.puppets) p.toy.look = this.lookAt;
     const now = performance.now() / 1000;
     const gasp = now < this.gaspUntil;
-    for (const p of this.puppets) p.sync(now, gasp);
+    for (const p of this.puppets) { p.sync(now, gasp); p.toy.clipName = ''; }
   }
 
   private gaspUntil = 0;
@@ -292,6 +332,7 @@ export class Cast {
   /** The main menu's stage (0.7.0): the three bowlers and the hero (as the non-striker) in a row on the square,
    *  idling in the golden light while the camera drifts round them. */
   static readonly STAGE = new THREE.Vector3(0, 0, -11);
+  static readonly STAGE_CLIP = new URLSearchParams(location.search).get('clip');
   menuStage(t: number): void {
     const row: [Person | null | undefined, string][] = [[this.bowlers.get('ravi'), 'ravi'], [this.nonStriker, 'batter'], [this.bowlers.get('tilly'), 'tilly'], [this.bowlers.get('nana'), 'nana']];
     row.forEach(([p, who], i) => {
@@ -301,6 +342,10 @@ export class Cast {
       faceDir(p.group, 0, 1);
       p.group.rotation.y += (i - 1.5) * -0.12;
       personaIdle(p, who as 'ravi', t, i * 1.3);
+      // 0.9.0: real motion on the stage: Ravi warms up, Tilly dances, Nana claps along (?clip=name to try any clip)
+      const [sc, at] = (Cast.STAGE_CLIP ?? '').split('@');     // ?clip=dive@1.9 holds one moment (testing)
+      const clip = sc || MENU_CLIPS[who];
+      if (clip) p.play(clip, at ? Number(at) : t + i * 1.7);
     });
   }
 
@@ -322,9 +367,15 @@ export class Cast {
           f.pos.addScaledVector(tv.normalize(), step);
           faceDir(p.group, tv.x, tv.z);
           p.run(t + f.seed, 0.6);
+          p.play('run', (t + f.seed) * 0.9);
         } else {
           faceDir(p.group, -f.pos.x * 0.6, -f.pos.z - 1);
-          if (crouch) p.ready(t, f.seed); else personaIdle(p, 'fielder', t, f.seed);
+          if (crouch) p.ready(t, f.seed);
+          else {
+            personaIdle(p, 'fielder', t, f.seed);
+            // 0.9.0: real idles, and every third fielder stretches and warms up between balls
+            p.play(Math.round(f.seed / 1.37) % 3 === 1 ? 'warm_up' : 'idle', t + f.seed * 3);
+          }
         }
       }
       p.group.position.copy(f.pos);
@@ -335,8 +386,8 @@ export class Cast {
   /** Keeper: crouched behind the stumps; rises to take the ball. */
   updateKeeper(t: number, mode: 'crouch' | 'stand' | 'take' | 'cheer', k = 0): void {
     const p = this.keeper; if (!p) return;
-    if (mode === 'cheer') { p.cheer(t); return; }
-    if (mode === 'stand') { personaIdle(p, 'keeper', t, 0.4); p.group.position.copy(this.keeperHome); p.group.rotation.y = 0; return; }
+    if (mode === 'cheer') { p.cheer(t); p.play('clap', t); return; }
+    if (mode === 'stand') { personaIdle(p, 'keeper', t, 0.4); p.play('idle', t + 5); p.group.position.copy(this.keeperHome); p.group.rotation.y = 0; return; }
     p.rest();
     const rise = mode === 'crouch' ? 0 : mode === 'take' ? 0.6 + k * 0.4 : 1;
     p.root.position.y = p.hipJoint.y * (0.62 + 0.38 * rise);
@@ -353,7 +404,7 @@ export class Cast {
 
   updateUmpire(t: number, signal: 'none' | 'out' | 'four' | 'six'): void {
     const p = this.umpire; if (!p) return;
-    if (signal === 'none') { personaIdle(p, 'umpire', t, 0.8); return; }
+    if (signal === 'none') { personaIdle(p, 'umpire', t, 0.8); p.play('idle', t + 2.5); return; }
     p.idle(t, 3);
     if (signal === 'out') p.pointArm(1, tv.set(0.1, 1, -0.2));
     else if (signal === 'six') { p.pointArm(0, tv.set(-0.1, 1, 0)); p.pointArm(1, tv.set(0.1, 1, 0)); }

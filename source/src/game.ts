@@ -16,6 +16,7 @@ import type { Input, Press } from './input';
 import { celebrate } from './render/celebrate';
 import { BatterRig, KEYS, BAT_SPOT, STYLE_LABEL, type ShotStyle } from './render/batter';
 import { personaIdle } from './render/idles';
+import { motions } from './render/motions';
 import { Cast, faceDir, type FielderView } from './render/cast';
 import { GROUND_NAME, type GroundId } from './render/scenery';
 
@@ -181,7 +182,7 @@ export class Game {
   private swingStyle: ShotStyle = '';
   private bowlerFace: '' | 'grin' | 'pout' | 'gasp' = ''; private bowlerFaceUntil = 0;
   private dogBall = -1;
-  private celebT0 = -1; private celebAt = new THREE.Vector3(); private celebYaw = 0;
+  private celebT0 = -1; private celebAt = new THREE.Vector3(); private celebYaw = 0; private despT0 = -1;
   hit: HitPlay | null = null;
   hitT = 0;
   private hitDone = false;
@@ -536,7 +537,7 @@ export class Game {
     this.cast.updateKeeper(this.t, kMode as 'crouch' | 'stand' | 'take' | 'cheer', this.keeperTake >= 0 ? Math.min(1, this.keeperTake) : 0);
     if (this.keeperTake >= 0) this.keeperTake += dt * 3;
     this.cast.updateUmpire(this.t, this.umpSignal);
-    if (!(this.runsCalled > 0 && (ph === 'hit' || ph === 'after'))) { const ns = this.cast.nonStriker; if (ns) personaIdle(ns, 'batter', this.t, 0.6); }
+    if (!(this.runsCalled > 0 && (ph === 'hit' || ph === 'after'))) { const ns = this.cast.nonStriker; if (ns) { personaIdle(ns, 'batter', this.t, 0.6); ns.play('idle', this.t + 1); } }
 
     // the batter's eyes follow the ball
     if (this.ball.visible) this.rig.look.copy(this.ball.position);
@@ -580,6 +581,7 @@ export class Game {
   private poseBowlerAfter(dt: number): void {
     const b = this.bowlerP; if (!b || this.phase === 'menu') return;
     if (this.bowlerMood !== 'cheer') this.celebT0 = -1;
+    if (this.bowlerMood !== 'despair') this.despT0 = -1;
     if (this.phase === 'ball' || this.phase === 'hit' || this.phase === 'after' || this.phase === 'over') {
       // follow-through: a few steps on, then react
       if (this.bowlerMood === 'run' && this.phase === 'ball' && this.ballT < 0.4) {
@@ -599,12 +601,26 @@ export class Game {
       } else if (this.bowlerMood === 'run') {
         b.group.position.z += dt * 4;
         b.run(this.t, 0.7);
+        b.play('run', this.t * 0.85);
         if (b.group.position.z > this.bowlerAt.z + 3.2) this.bowlerMood = 'idle';
       } else if (this.bowlerMood === 'cheer') {
         if (this.celebT0 < 0) { this.celebT0 = this.t; this.celebAt.copy(b.group.position); this.celebYaw = b.group.rotation.y; }
-        celebrate(b, this.bowler.id, this.t - this.celebT0, this.celebAt, this.celebYaw);
+        const k = this.t - this.celebT0, id = this.bowler.id;
+        celebrate(b, id, k, this.celebAt, this.celebYaw);
+        // 0.9.0 real motion: Ravi's aeroplane loop, then a big cheer; Tilly dances; Nana claps herself
+        if (motions && !(id === 'ravi' && k < 2.4)) {
+          if (id !== 'ravi') { b.group.position.copy(this.celebAt); b.group.rotation.y = this.celebYaw; }
+          b.play(id === 'ravi' ? 'cheer' : id === 'tilly' ? 'dance_02' : 'clap', id === 'ravi' ? k - 2.4 : k);
+        }
       }
-      else if (this.bowlerMood === 'despair') b.despair(this.t);
+      else if (this.bowlerMood === 'despair') {
+        b.despair(this.t);
+        if (this.despT0 < 0) this.despT0 = this.t;
+        // Ravi stamps in frustration, Tilly sags, Nana just laughs it off
+        const id = this.bowler.id;
+        b.play(id === 'ravi' ? 'frustrated_01' : id === 'tilly' ? 'defeat' : 'laugh_01', this.t - this.despT0);
+        if (id === 'nana') b.face = 'grin';
+      }
       else personaIdle(b, this.bowler.id, this.t, 0.2);
     }
     if (this.t < this.bowlerFaceUntil && !b.face) b.face = this.bowlerFace;
@@ -893,13 +909,16 @@ export class Game {
         if (isMain && o.kind === 'caught' && o.dive && k > 0.75) { fv.mode = 'dive'; fv.diveSide = Math.sign((c.to.x - from.x) || 1); fv.modeT = 0; }
         else {
           const dx = c.to.x - from.x, dz = c.to.z - from.z;
-          if (k < 1) { faceDir(p.group, dx, dz); p.run(this.t + fv.seed, 1); }
+          if (k < 1) { faceDir(p.group, dx, dz); p.run(this.t + fv.seed, 1); p.play('run', (this.t + fv.seed) * 1.25); }
           else if (!isMain) { faceDir(p.group, this.ball.position.x - fv.pos.x, this.ball.position.z - fv.pos.z); p.ready(this.t, fv.seed); }
+          // the catcher gets set and leaps for it: the clip's hands meet the ball 1.1 s in
+          if (isMain && o.kind === 'caught' && !o.dive) { const ct = 1.1 - (o.t - this.hitT); if (ct > 0.45) p.play('football_catch', ct); }
         }
       } else if (fv.mode === 'dive') {
         // 0.8.0: full-length dive, slide on along the grass, then pop back up and run off with the ball
         fv.modeT += dt;
         const m = fv.modeT;
+        p.play('dive', 1.35 + m * 1.17);          // 0.9.0: the clip's launch, slide and roll back up
         if (m < 0.75) {
           p.dive(Math.min(1, m * 2.5), fv.diveSide);
           if (m > 0.3) {
@@ -914,12 +933,17 @@ export class Game {
         } else { fv.mode = 'catch'; fv.modeT = 0.5; }
       } else if (fv.mode === 'catch') {
         fv.modeT += dt;
-        if (fv.modeT < 0.5) { p.rest(); p.pointArm(0, tmp.set(0.2, -0.3, -1)); p.pointArm(1, tmp.set(-0.2, -0.3, -1)); }
-        else celebrate(p, 'fielder', fv.modeT - 0.5, fv.pos, p.group.rotation.y);
+        if (fv.modeT < 0.5) { p.rest(); p.pointArm(0, tmp.set(0.2, -0.3, -1)); p.pointArm(1, tmp.set(-0.2, -0.3, -1)); p.play('football_catch', 1.1 + fv.modeT); }
+        else {
+          celebrate(p, 'fielder', fv.modeT - 0.5, fv.pos, p.group.rotation.y);
+          p.play(i % 2 ? 'jump' : 'cheer', fv.modeT - 0.5);
+        }
       } else if (fv.mode === 'throw') {
         fv.modeT += dt;
         p.throwBall(Math.min(1, fv.modeT / 0.45));
-      } else if (fv.mode === 'despair') p.despair(this.t);
+        // 0.9.0: a real throw: wind-up held until it's time, the arm comes over at 0.3 s (the clip's release at 1.8 s)
+        if (fv.modeT < 0.8) p.play('pitch_baseball', 0.9 + Math.min(fv.modeT, 0.6) * 3);
+      } else if (fv.mode === 'despair') { fv.modeT += dt; p.despair(this.t); p.play('frustrated_01', fv.modeT); }
       p.group.position.copy(fv.pos);
     });
   }
@@ -1028,7 +1052,8 @@ export class Game {
   private updateThrow(dt: number): void {
     const fv = this.holder;
     if (fv && !this.throwArc) {
-      this.ball.position.copy(fv.hands(tmp));
+      if (!this.cast.palmOf(fv.p, 1, tmp)) fv.hands(tmp);     // in the 3D character's throwing hand
+      this.ball.position.copy(tmp);
       if (fv.mode === 'throw') fv.modeT = Math.min(fv.modeT, this.throwAt >= 0 && this.hitT < this.throwAt ? 0.05 : fv.modeT);   // wind up until it's time
       if (fv.mode === 'throw' && fv.modeT > 0.3 && (this.throwAt < 0 || this.hitT >= this.throwAt)) {
         this.throwArc = { from: this.ball.position.clone(), to: new THREE.Vector3(0.5, 1.0, 6.0), t: 0, dur: Math.max(0.5, this.ball.position.distanceTo(tmp2.set(0.5, 1, 6)) / 26) };
@@ -1079,7 +1104,7 @@ export class Game {
     if (ns) {
       const z0 = dir > 0 ? 0 : RUN_LEN;
       ns.group.position.set(this.cast.nonStrikerHome.x, 0, this.cast.nonStrikerHome.z + z0 + dir * into);
-      if (moving) { faceDir(ns.group, 0, dir); ns.run(this.t, 1.2); } else ns.idle(this.t, 2);
+      if (moving) { faceDir(ns.group, 0, dir); ns.run(this.t, 1.2); ns.play('run', this.t * 1.3); } else { ns.idle(this.t, 2); ns.play('idle', this.t + 1); }
     }
     // the hero runs the other way
     const r = this.rig.run;
@@ -1126,7 +1151,7 @@ export class Game {
       this.stamp('SECOND LIFE!', 'super');
       this.ui.bonus(how === 'CAUGHT!' ? 'DROPPED IT! YOUR SECOND LIFE SAVED YOU' : `${how.replace('!', '')}... BUT YOUR SECOND LIFE SAVES YOU`);
       this.audio.play('ooh', 0.7); this.audio.play('coin', 0.6);
-      if (this.holder && how === 'CAUGHT!') this.holder.mode = 'despair';
+      if (this.holder && how === 'CAUGHT!') { this.holder.mode = 'despair'; this.holder.modeT = 0; }
       this.bowlerMood = 'despair';
       this.updateScore();
       this.toAfter(2.4);

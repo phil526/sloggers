@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { toonMaterial } from './toon';
 import type { PartSet } from './assets';
+import { type MotionLib, type MotionClip, sampleBone, sampleHips } from './motions';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpQ = new THREE.Quaternion(), tmpM = new THREE.Matrix4();
@@ -32,6 +33,12 @@ export class Person {
   face: '' | 'grin' | 'pout' | 'gasp' = '';
   /** Where this person's head should look (world), or null to look where the chest points (0.8.0). */
   look: THREE.Vector3 | null = null;
+  /** A real motion clip for the 3D character this frame (0.9.0; motions.ts), at clipT seconds into it; '' = none.
+   *  Read once a frame by Cast.sync, then cleared. The toy itself keeps its hand-made pose (the fallback). */
+  clipName = '';
+  clipT = 0;
+  /** Play motion clip `name` this frame, `t` seconds in (call every frame it should show; it blends in and out). */
+  play(name: string, t: number): void { this.clipName = name; this.clipT = t; }
 
   constructor(set: PartSet, mat: THREE.Material, scale = 1) {
     const P = set.parts;
@@ -509,6 +516,75 @@ export class Puppet {
     // share the twist between the forearm and the wrist so neither twists like a sweet wrapper
     this.turn(fore, q1.setFromAxisAngle(axis, ang * 0.5).clone());
     this.turn(hand, q1.setFromAxisAngle(axis, ang * 0.5).clone());
+  }
+
+  // ---------------------------------------------------------------- real motion clips (0.9.0)
+
+  private mo: { map: number[]; corr: THREE.Quaternion[]; restW: THREE.Quaternion[]; hipY: number; hips: number } | null | undefined;
+
+  /** Line this rig up with the clips' rig: bone by name (spines by order), and a turn per bone that lays its rest
+   *  direction along the clip rig's, so arms resting at a different angle still move the same way. */
+  private bindMotion(lib: MotionLib): typeof this.mo {
+    const norm = (n: string) => n.replace(/^mixamorig:?/i, '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+    const names = this.bones.map(b => norm(b.name));
+    const spines = names.map((n, i) => (/^spine/.test(n) ? i : -1)).filter(i => i >= 0);
+    const find = (n: string): number => {
+      const k = n.toLowerCase();
+      if (k === 'spine') return spines[0] ?? -1;
+      if (k === 'spine1') return spines[1] ?? -1;
+      if (k === 'spine2') return spines[2] ?? -1;
+      return names.indexOf(k);
+    };
+    const map = lib.bones.map(find);
+    const need = ['Hips', 'LeftArm', 'RightArm', 'LeftUpLeg', 'RightUpLeg', 'LeftForeArm', 'RightForeArm', 'LeftLeg', 'RightLeg'];
+    if (need.some(n => map[lib.bones.indexOf(n)] < 0)) return null;
+    const restW: THREE.Quaternion[] = [], restPW: THREE.Vector3[] = [];
+    this.bones.forEach((_, i) => {
+      const p = this.parent[i];
+      restW.push(p < 0 ? this.restQ[i].clone() : restW[p].clone().multiply(this.restQ[i]));
+      restPW.push(p < 0 ? this.restP[i].clone() : this.restP[i].clone().applyQuaternion(restW[p]).add(restPW[p]));
+    });
+    const CHILD: Record<string, string> = {
+      Hips: 'Spine', Spine: 'Spine1', Spine1: 'Spine2', Spine2: 'Neck', Neck: 'Head',
+      LeftShoulder: 'LeftArm', LeftArm: 'LeftForeArm', LeftForeArm: 'LeftHand', LeftHand: 'LeftHandMiddle1',
+      RightShoulder: 'RightArm', RightArm: 'RightForeArm', RightForeArm: 'RightHand', RightHand: 'RightHandMiddle1',
+      LeftUpLeg: 'LeftLeg', LeftLeg: 'LeftFoot', LeftFoot: 'LeftToeBase', RightUpLeg: 'RightLeg', RightLeg: 'RightFoot', RightFoot: 'RightToeBase',
+    };
+    const corr = lib.bones.map((n, b) => {
+      const q = new THREE.Quaternion();
+      const ti = map[b], c = CHILD[n] ? find(CHILD[n]) : -1;
+      if (ti < 0 || c < 0) return q;
+      const d = restPW[c].clone().sub(restPW[ti]);
+      if (d.lengthSq() < 1e-10) return q;
+      return q.setFromUnitVectors(d.normalize(), lib.dirs[b]);
+    });
+    const hips = map[0];
+    return { map, corr, restW, hipY: Math.max(0.05, restPW[hips].y), hips };
+  }
+
+  /** Lay motion clips over the pose already set (pose() first): each layer slerps every bone it moves towards the
+   *  clip by its weight, in order, so a clip can fade in over the hand-made pose or over the clip before it. */
+  motion(lib: MotionLib, layers: { clip: MotionClip; t: number; w: number }[]): void {
+    if (!this.ok || !layers.length) return;
+    if (this.mo === undefined) this.mo = this.bindMotion(lib);
+    const mo = this.mo; if (!mo) return;
+    for (const L of layers) {
+      if (L.w <= 0.001) continue;
+      const w = Math.min(1, L.w);
+      for (let b = 0; b < lib.bones.length; b++) {
+        const ti = mo.map[b]; if (ti < 0) continue;
+        sampleBone(lib, L.clip, L.t, b, q1);
+        q1.multiply(mo.corr[b]).multiply(mo.restW[ti]).premultiply(this.prefixQ);   // the bone's new world turn
+        const p = this.parent[ti];
+        q2.copy(p < 0 ? this.prefixQ : this.rot[p]).invert().multiply(q1);
+        const bone = this.bones[ti];
+        bone.quaternion.slerp(q2, w);
+        this.rot[ti].multiplyQuaternions(p < 0 ? this.prefixQ : this.rot[p], bone.quaternion);
+      }
+      sampleHips(L.clip, L.t, v1).multiplyScalar(mo.hipY).add(this.restP[mo.hips]);
+      this.bones[mo.hips].position.lerp(v1, w);
+    }
+    this.fk();
   }
 
   /** The skeleton bone for a joint key ('head', 'lHand', ...), or null. */
