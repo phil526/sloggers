@@ -5,6 +5,7 @@
 // the arms reach for them. Poses blend from one key to the next, so a swing can start from wherever the bat is.
 
 import * as THREE from 'three';
+import { addOutline } from './toon';
 import type { Assets } from './assets';
 import { Person, Puppet, type PuppetPose } from './people';
 
@@ -130,6 +131,7 @@ export class BatterRig {
     if (assets.batterModel) {
       puppet = new Puppet(assets.batterModel.scene, assets.batterModel.texture, 1.72);
       if (!puppet.ok) puppet = null;
+      else addOutline(puppet.group);
     }
     this.puppet = puppet;
     if (puppet) this.group.add(puppet.group);

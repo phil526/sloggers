@@ -2,6 +2,7 @@
 // reacts. One run chase per bowler: score the target before the balls or wickets run out.
 
 import * as THREE from 'three';
+import type { WeatherKind } from './render/weather';
 import {
   type BowlerDef, BOWLERS, bowl, fly, at, type Delivery, type Flight, type ShotType, grade, type Grade, DOWNSWING,
   launch, play, type HitPlay, hitAt, hitDuration, aimAt, v3, type V3, CONTACT_Z, rng, G, crossAt, shotFor, WINDOW,
@@ -18,8 +19,18 @@ import { Cast, faceDir, type FielderView } from './render/cast';
 import { GROUND_NAME, type GroundId } from './render/scenery';
 
 /** Which ground each bowler plays at. */
-const GROUND_OF: Record<BowlerDef['id'], GroundId> = { ravi: 'seaside', tilly: 'village', nana: 'stadium' };
+export const GROUND_OF: Record<BowlerDef['id'], GroundId> = { ravi: 'seaside', tilly: 'village', nana: 'stadium' };
 import type { Person } from './render/people';
+
+/** The weather for a match: ?weather=sun|drizzle|rainbow, sunshine in tests, otherwise a roll (no rainbow at night). */
+function pickWeather(ground: string): WeatherKind {
+  const q = new URLSearchParams(location.search).get('weather');
+  if (q === 'sun' || q === 'drizzle' || q === 'rainbow') return q;
+  if (new URLSearchParams(location.search).has('test')) return 'sun';
+  const r = Math.random();
+  if (ground === 'stadium') return r < 0.35 ? 'drizzle' : 'sun';
+  return r < 0.5 ? 'sun' : r < 0.75 ? 'drizzle' : 'rainbow';
+}
 
 export type Phase = 'menu' | 'intro' | 'ready' | 'runup' | 'ball' | 'hit' | 'after' | 'over' | 'replay';
 
@@ -39,6 +50,8 @@ export interface UIHooks {
   intro(b: BowlerDef, ground: string): void;
   /** Six-cam: soft blur round the edges while a six flies. */
   sixcam(on: boolean): void;
+  glint(superShot?: boolean): void;
+  replay(on: boolean): void;
   results(s: MatchStats): void;
   bonus(text: string): void;
   /** The shot the player has chosen right now, the SLOG charge (0..1) and the footwork. */
@@ -66,7 +79,7 @@ const sectorOf = (azDeg: number) => { let a = azDeg; while (a <= -180) a += 360;
 const RUN_LEN = 17.7, RUN_SPEED = 8.5;
 const runTime = (n: number) => 0.15 + n * RUN_LEN / RUN_SPEED;
 
-const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3();
+const tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3(), tmp3 = new THREE.Vector3();
 const toV = (p: V3, out = new THREE.Vector3()) => out.set(p.x, p.y, p.z);
 
 /** Camera spots. */
@@ -182,6 +195,9 @@ export class Game {
   private camMode: 'menu' | 'intro' | 'bat' | 'follow' | 'six' | 'replay' = 'menu';
   /** The best shot of the match, for the replay at the end. */
   private best: { hp: HitPlay; score: number; super: boolean } | null = null;
+  private ducked = false;
+  private menuSnap = false;
+  private readonly releaseGap = new THREE.Vector3();
   private replayT = 0; private replayCam = new THREE.Vector3(); private replaySide = new THREE.Vector3(1, 0, 0); private replayDone = false;
   private camPos = new THREE.Vector3(30, 22, 30);
   private camLook = new THREE.Vector3(0, 0, -10);
@@ -239,14 +255,16 @@ export class Game {
   toMenu(): void {
     this.phase = 'menu'; this.camMode = 'menu'; this.input.enabled = false; this.paused = false;
     this.input.dropSlog(); this.charge.on = false; this.tell.visible = false;
-    this.setDrama(false); this.ui.runPrompt(null); this.ui.sixcam(false);
-    this.world.setGround('village'); this.world.scenery.setTime(0.2); this.world.scenery.clearMarks();
+    this.setDrama(false); this.ui.runPrompt(null); this.ui.sixcam(false); this.ui.replay(false);
+    this.world.setGround('village'); this.world.setWeather('sun'); this.world.scenery.setTime(0.2); this.world.scenery.clearMarks();
     this.audio.setScene('village', 'menu');
     this.bowlerP = this.cast.showBowler(null);
     this.ball.visible = false; this.ballShadow.visible = false;
     this.cast.reset(); this.rig.place(); this.rig.go(KEYS.stance, 0.3);
     this.world.resetStumps(); this.stumpFly.length = 0;
     this.world.score(0, 0, 0, 0);
+    this.world.welcome();
+    this.menuSnap = true;
     this.fx.clearTrail();
   }
 
@@ -268,6 +286,7 @@ export class Game {
     this.camMode = 'intro';
     this.placeBowler(0);
     this.world.setGround(GROUND_OF[this.bowler.id]);
+    this.world.setWeather(pickWeather(GROUND_OF[this.bowler.id]));
     this.audio.setScene(GROUND_OF[this.bowler.id], this.bowler.id === 'nana' ? 'boss' : 'match');
     this.world.scenery.setTime(0); this.world.scenery.clearMarks();
     this.best = null; this.replayDone = false;
@@ -285,11 +304,13 @@ export class Game {
     if (this.angry > 0 && --this.angry === 0) this.ui.call(MOOD[this.bowler.id][1]);
     this.d = bowl(this.bowler.id, this.ballNo, this.rand, this.ease, this.angry > 0);
     this.f = fly(this.d);
+    this.fx.setTrail(this.d.fire ? 'super' : 'plain');
     this.cT = this.f.contactT; this.cP = this.f.contact;
     this.step = 0; this.charge.on = false;
     this.runOpen = false; this.runsCalled = 0; this.runDist = 0; this.runFrozen = false; this.throwAt = -1; this.runResolved = false; this.runLucky = false;
     this.ui.runPrompt(null);
     this.ballT = 0; this.swing = null; this.hit = null; this.hitT = 0; this.hitDone = false; this.resolved = false;
+    this.ducked = false;
     this.throwArc = null; this.holder = null; this.smashed.clear(); this.blimpHit = false; this.superTarget = null;
     this.umpSignal = 'none'; this.keeperTake = -1; this.bowled = false; this.lifted = false; this.ranDone = false;
     this.world.resetStumps(); this.stumpFly.length = 0;
@@ -321,7 +342,7 @@ export class Game {
     const lastBall = won && s.balls === this.bowler.balls;
     if (lastBall) { s.coins += 10; this.fx.confetti(new THREE.Vector3(0, 3, -8), 160); }
     this.audio.duck(won ? 4 : 3);
-    if (won) { s.coins += 25; this.audio.play('win', 0.8); this.audio.play('roar', 1); this.world.crowdMood = 2; this.world.crowdUntil = this.t + 6; this.fx.confetti(new THREE.Vector3(0, 2, -4), 140); this.rig.go(KEYS.raise, 0.3); this.rig.bounce = 1; this.ui.stamp(lastBall ? 'LAST-BALL WIN!' : 'YOU WIN!', 'win'); }
+    if (won) { s.coins += 25; this.audio.play('win', 0.8); this.audio.play('roar', 1); this.world.crowdMood = 2; this.world.crowdUntil = this.t + 6; this.fx.confetti(new THREE.Vector3(0, 2, -4), 140); this.rig.go(KEYS.raise, 0.3); this.rig.bounce = 1; this.stamp(lastBall ? 'LAST-BALL WIN!' : 'YOU WIN!', 'win'); }
     else { this.audio.play('lose', 0.7); this.audio.play('groan', 0.6); this.rig.go(KEYS.slump, 0.5); this.bowlerMood = 'cheer'; }
     this.save.coins += s.coins;
     const stars = this.save.stars[this.bowler.id] ?? [false, false, false];
@@ -359,27 +380,47 @@ export class Game {
     faceDir(b.group, 0, 1);
   }
 
-  /** The bowler's run-up (k 0..1) and delivery stride; returns where the ball is in the hand. */
+  /** The bowler's run-up (k 0..1) and delivery stride, modelled on a real action (0.7.0, Philip's notes on Ravi):
+   *  the ball carried in the bowling hand near the chest on the run, a gather with both hands up by the chin,
+   *  a side-on bound with the front arm reaching high and the bowling arm down behind, then the bowling arm comes
+   *  straight over the top and lets go just past vertical. The follow-through is in poseBowlerAfter. */
   private poseBowler(k: number, t: number): void {
     const b = this.bowlerP; if (!b) return;
     const stride = 0.78;                    // the last part of the run-up is the delivery stride
+    const ease = (x: number) => x * x * (3 - 2 * x);
     if (k < stride) {
       this.placeBowler(k / stride);
       b.run(t, 1.1);
       if (this.bowler.id === 'nana') b.body.rotation.x = -0.05;
+      // the ball stays in the bowling hand, held in front of the chest (the front arm keeps pumping)
+      const g = ease(Math.max(0, (k - 0.6) / (stride - 0.6)));          // the gather: both hands come up to the chin
+      b.pointArm(1, tmp.set(-0.2, -0.45 + g * 0.75, -0.75));
+      b.reachK[1] = 0.55 - g * 0.1;
+      if (g > 0) { b.pointArm(0, tmp.set(-0.15, -0.3 + g * 0.9, -0.8)); b.reachK[0] = 0.75; }
     } else {
       const s = (k - stride) / (1 - stride);
       this.placeBowler(1);
       b.group.position.z += s * 0.6;
       b.rest();
-      b.root.position.y = b.hipJoint.y - Math.sin(s * Math.PI) * 0.08;
-      // bowling arm: down, back, over the top, through
-      const a = Math.PI * (0.2 + s * 1.25);
-      b.pointArm(1, tmp.set(0.12, -Math.cos(a), Math.sin(a)));
-      b.pointArm(0, tmp.set(-0.25, 0.6 - s * 1.2, -0.7));
-      b.body.rotation.x = -0.15 + s * 0.45;
-      b.legs[0]?.rotation.set(-0.7 + s * 0.4, 0, 0);
-      b.legs[1]?.rotation.set(0.5 - s * 0.6, 0, 0);
+      const bound = Math.min(1, s / 0.4), swing = ease(Math.max(0, (s - 0.4) / 0.6));
+      // the bound: a little jump, landing side-on and leaning back
+      b.root.position.y = b.hipJoint.y + Math.sin(bound * Math.PI) * 0.12 - swing * 0.08;
+      b.body.rotation.y = -1.1 * Math.min(1, bound * 1.6) * (1 - swing) + swing * 0.35;
+      b.body.rotation.x = 0.15 * (1 - swing) - 0.14 * swing;
+      // front arm: up high and reaching towards the batter, then pulled down to the hip
+      tmp.set(-0.12, 0.88, -0.45).lerp(tmp2.set(-0.55, -0.6, 0.3), swing);
+      b.pointArm(0, tmp);
+      // bowling arm: from the chin, down behind the hip during the bound, then straight over the top
+      if (s < 0.4) {
+        tmp.set(-0.2, 0.3, -0.75).lerp(tmp2.set(0.1, -0.73, 0.68), ease(bound));
+        b.pointArm(1, tmp);
+        b.reachK[1] = 0.45 + 0.55 * ease(bound);
+      } else {
+        const a = 0.75 + swing * (Math.PI + 0.12 - 0.75);
+        b.pointArm(1, tmp.set(0.08 - 0.12 * swing, -Math.cos(a), Math.sin(a)));     // brushing the ear at the top
+      }
+      b.legs[0]?.rotation.set(-0.85 * (1 - swing) - 0.45 * swing, 0, 0);   // front knee up in the bound, then planted ahead
+      b.legs[1]?.rotation.set(0.3 + 0.3 * swing, 0, 0);
     }
   }
 
@@ -387,7 +428,8 @@ export class Game {
     const b = this.bowlerP;
     if (!b || !b.arms[1]) return toV(this.d!.release);
     b.group.updateMatrixWorld(true);
-    return b.arms[1].localToWorld(tmp2.copy(b.armRest[1]).multiplyScalar(b.armLen + 0.04));
+    const palm = this.cast.palmOf(b, 1, tmp2);
+    return palm ?? b.arms[1].localToWorld(tmp2.copy(b.armRest[1]).multiplyScalar(b.armLen + 0.04));
   }
 
   // ---------------------------------------------------------------- every frame
@@ -406,6 +448,7 @@ export class Game {
     const ph = this.phase;
     this.controls(press, dtReal);
 
+    if (ph === 'menu') this.cast.menuStage(this.realT);
     if (ph === 'intro') {
       this.poseBowlerIntro(this.t);
       if (this.phaseT > 2.9) this.nextBall();
@@ -479,7 +522,7 @@ export class Game {
       s.m.rotation.x += s.spin.x * dt; s.m.rotation.z += s.spin.z * dt;
       if (s.m.position.y < 0.02) { s.m.position.y = 0.02; s.v.multiplyScalar(0.3); s.spin.multiplyScalar(0.5); }
     }
-    this.world.update(this.t, dt);
+    this.world.update(this.t, dt, this.camera);
     // the ball's shadow
     this.ballShadow.visible = this.ball.visible;
     if (this.ball.visible) {
@@ -507,7 +550,17 @@ export class Game {
     const b = this.bowlerP; if (!b || this.phase === 'menu') return;
     if (this.phase === 'ball' || this.phase === 'hit' || this.phase === 'after' || this.phase === 'over') {
       // follow-through: a few steps on, then react
-      if (this.bowlerMood === 'run') {
+      if (this.bowlerMood === 'run' && this.phase === 'ball' && this.ballT < 0.4) {
+        // follow-through: the bowling arm carries on down across the body, bent over the front leg
+        const f = Math.min(1, this.ballT / 0.2);
+        b.group.position.z += dt * 2.5;
+        b.rest();
+        b.root.position.y = b.hipJoint.y - 0.1;
+        b.body.rotation.x = -0.14 - 0.38 * f; b.body.rotation.y = 0.35 + 0.25 * f;
+        b.pointArm(1, tmp.set(-0.04 - 0.46 * f, 0.99 - 1.75 * f, -0.12 - 0.33 * f));
+        b.pointArm(0, tmp.set(-0.55, -0.6, 0.35 + 0.2 * f));
+        b.legs[0]?.rotation.set(-0.45, 0, 0); b.legs[1]?.rotation.set(0.6 + 0.3 * f, 0, 0);
+      } else if (this.bowlerMood === 'run') {
         b.group.position.z += dt * 4;
         b.run(this.t, 0.7);
         if (b.group.position.z > this.bowlerAt.z + 3.2) this.bowlerMood = 'idle';
@@ -519,6 +572,7 @@ export class Game {
 
   private release(): void {
     const d = this.d!;
+    this.releaseGap.copy(this.handBall()).sub(toV(d.release));
     this.tell.visible = false;
     this.setPhase('ball');
     this.ballT = 0;
@@ -615,6 +669,10 @@ export class Game {
     this.ballT += dt;
     // ball position
     at(f, Math.min(this.ballT, f.t[f.t.length - 1]), tmp as unknown as V3);
+    // the ball leaves from the bowler's hand: the gap between the hand and the flight's release point closes over
+    // the first moments of the flight (the flight itself, and so the bounce and timing, are unchanged)
+    const fade = Math.max(0, 1 - this.ballT / Math.min(0.32, f.bounceT * 0.6));
+    if (fade > 0) tmp.addScaledVector(this.releaseGap, fade * fade);
     this.ball.position.copy(tmp);
     this.ball.rotation.x += dt * 40;
     if (d.fire && (this.flameEvery -= dt) < 0) { this.flameEvery = 0.025; this.fx.flame(this.ball.position, tmp2.set(0, 0, 30), true); }
@@ -652,13 +710,20 @@ export class Game {
         this.ball.visible = false;
         if (!this.swing) this.ui.timing('LEFT IT', 'miss');
         this.stats.log.push('•');
-        this.ui.stamp('DOT BALL', 'dot');
+        this.stamp('DOT BALL', 'dot');
         this.updateScore();
         this.toAfter(1.2);
       }
       this.fx.clearTrail();
       return;
     }
+  }
+
+  /** A big word on the screen, and on Googly Park's big screen too. */
+  private stamp(text: string, kind: Parameters<UIHooks['stamp']>[1]): void {
+    this.ui.stamp(text, kind);
+    const col: Record<string, string> = { six: '#ffc526', four: '#49d8ff', out: '#ff4a5a', super: '#ff8a1a', win: '#ffc526' };
+    if (col[kind]) this.world.bigScreen.show(text.replace(/!$/, '') + '!', col[kind]);
   }
 
   private breakCombo(): void { this.combo = 0; this.ui.hud(this); }
@@ -674,7 +739,7 @@ export class Game {
       this.superReady = false; this.combo = 0; this.stats.supers++;
       this.slowUntil = this.realT + 0.9;
       this.audio.play('super', 0.9); this.audio.play('batBig', 1);
-      this.ui.stamp('SUPER SHOT!', 'super');
+      this.stamp('SUPER SHOT!', 'super');
       this.input.rumble(1, 1, 400);
       this.shake = 0.35;
     } else {
@@ -707,7 +772,10 @@ export class Game {
     this.hit = hp;
     this.hitT = 0;
     this.fx.clearTrail();
-    this.fx.trailColour.set(sw.shot === 'super' ? 0xff7a1a : 0xffa826);
+    const gr = sw.grade === 'miss' ? 'edge' : sw.grade;
+    this.fx.setTrail(sw.shot === 'super' ? 'super' : gr);
+    this.fx.impact(toV(contact), gr, sw.shot === 'super');
+    if (sw.shot === 'super' || sw.grade === 'perfect') this.ui.glint(sw.shot === 'super');
     this.followFrom.copy(this.camPos);
     this.camMode = hp.outcome.kind === 'six' ? 'six' : 'follow';
     if (this.camMode === 'six') this.ui.sixcam(true);
@@ -826,6 +894,7 @@ export class Game {
 
     if (o.kind === 'six') {
       if (this.hitT < o.landT && this.hitT > 0.25) this.cast.gasp(0.5);
+      if (!this.ducked && this.hitT > o.landT - 0.7) { this.ducked = true; this.world.crowdDuck(toV(hp.p[hp.p.length - 1]), this.t); }
       if (this.hitT >= o.landT) {
         this.hitDone = true;
         // did it end inside something?
@@ -980,7 +1049,7 @@ export class Game {
       this.score(done, done === 1 ? '1 RUN' : `${done} RUNS`, 'runs');
       if (done > this.runSafe) this.ui.bonus('JUST MADE IT!');
       if (done >= 2) { this.world.crowdMood = 1; this.world.crowdUntil = this.t + 1.5; }
-    } else { this.stats.log.push('•'); this.ui.stamp('NO RUN', 'dot'); this.updateScore(); }
+    } else { this.stats.log.push('•'); this.stamp('NO RUN', 'dot'); this.updateScore(); }
     this.toAfter(1.5);
   }
 
@@ -995,7 +1064,7 @@ export class Game {
       // a second life from the shop: one dismissal a match doesn't count
       this.lifeUsed = true; this.save.lives--; storeSave(this.save);
       this.stats.log.push('•');
-      this.ui.stamp('SECOND LIFE!', 'super');
+      this.stamp('SECOND LIFE!', 'super');
       this.ui.bonus(how === 'CAUGHT!' ? 'DROPPED IT! YOUR SECOND LIFE SAVED YOU' : `${how.replace('!', '')}... BUT YOUR SECOND LIFE SAVES YOU`);
       this.audio.play('ooh', 0.7); this.audio.play('coin', 0.6);
       if (this.holder && how === 'CAUGHT!') this.holder.mode = 'despair';
@@ -1011,7 +1080,7 @@ export class Game {
     this.combo = 0;
     this.umpSignal = 'out';
     this.bowlerMood = 'cheer';
-    this.ui.stamp(how, 'out');
+    this.stamp(how, 'out');
     this.audio.play('groan', 0.7);
     this.audio.play('ooh', 0.4);
     this.rig.go(KEYS.slump, 0.6, 'ease');
@@ -1024,7 +1093,7 @@ export class Game {
     this.stats.runs += runs;
     this.stats.log.push(String(runs));
     this.recordHeat(runs);
-    this.ui.stamp(label, kind);
+    this.stamp(label, kind);
     if (runs >= 4) this.audio.play('coin', 0.5);
     this.updateScore();
   }
@@ -1067,7 +1136,8 @@ export class Game {
     this.camMode = 'replay';
     this.ball.visible = true; this.ball.scale.setScalar(1.6);
     this.fx.clearTrail();
-    this.fx.trailColour.set(b.super ? 0xff7a1a : 0xffa826);
+    this.fx.setTrail(b.super ? 'super' : 'perfect');
+    this.ui.replay(true);
     this.rig.place(); this.rig.go(KEYS.followSlog, 0.01);
     // a side-on camera beside the middle of the ball's flight
     const end = b.hp.p[b.hp.p.length - 1];
@@ -1092,6 +1162,7 @@ export class Game {
     if (b.super && (this.flameEvery -= dt) < 0) { this.flameEvery = 0.05; this.fx.flame(this.ball.position, tmp2.set(0, 0, 0), true); }
     if (this.replayT > dur + 0.8 || (skip && this.replayT > 0.3)) {
       this.ui.drama(null);
+      this.ui.replay(false);
       this.input.enabled = false;
       this.phase = 'over';
       this.camMode = 'follow';
@@ -1228,9 +1299,13 @@ export class Game {
     const want = tmp, look = tmp2;
     if (this.camOverride) { cam.position.copy(this.camOverride.pos); cam.lookAt(this.camOverride.look); return; }
     if (this.camMode === 'menu') {
-      const a = this.realT * 0.06;
-      want.set(Math.sin(a) * 38, 16 + Math.sin(this.realT * 0.2) * 2, -10 + Math.cos(a) * 38);
-      look.set(0, 1, -10);
+      // drift to and fro in front of the cast on the square, keeping them on the right of the screen (the title and
+      // buttons sit on the left); in portrait they sit low in the middle instead
+      const S = Cast.STAGE, a = Math.sin(this.realT * 0.11) * 0.55, portrait = cam.aspect < 1;
+      const R = portrait ? 9.5 : 7.8;
+      want.set(S.x + Math.sin(a) * R, 1.9 + Math.sin(this.realT * 0.23) * 0.25, S.z + Math.cos(a) * R);
+      look.set(S.x, portrait ? 1.9 : 1.15, S.z);
+      if (!portrait) look.addScaledVector(tmp3.set(Math.cos(a), 0, -Math.sin(a)), -1.9 * Math.min(1.6, cam.aspect / 1.78));
     } else if (this.camMode === 'intro') {
       const b = this.bowlerP?.group.position ?? new THREE.Vector3(0, 0, -26);
       const a = 0.6 + this.phaseT * 0.25;
@@ -1279,6 +1354,7 @@ export class Game {
       if (dist < 6) want.lerp(BAT_CAM, 1 - dist / 6);
       look.copy(b);
     }
+    if (this.menuSnap && this.camMode === 'menu') { this.menuSnap = false; this.camPos.copy(want); this.camLook.copy(look); }
     const snap = this.camMode === 'follow' ? 4.5 : this.camMode === 'six' ? 6 : this.camMode === 'bat' ? 5 : this.camMode === 'replay' ? 3 : 2.2;
     const k = dt > 0 ? 1 - Math.exp(-dt * snap) : 0;
     this.camPos.lerp(want, k);
@@ -1294,6 +1370,35 @@ export class Game {
     if (this.scramble > 0) { this.scramble = Math.max(0, this.scramble - dt); if (this.stats) this.world.score(this.stats.runs, this.stats.wkts, this.bowler.target, this.bowler.balls - this.stats.balls, this.scramble); }
     if (this.carWobble) { const c = this.carWobble; c.t += dt; c.obj.position.y = Math.max(0, Math.sin(c.t * 25) * 0.08 * Math.max(0, 1 - c.t / 1.5)); if (c.t > 1.5) this.carWobble = null; }
     if (this.tentWobble > 0) { this.tentWobble = Math.max(0, this.tentWobble - dt); this.world.marquee.scale.set(1 + Math.sin(this.tentWobble * 20) * 0.04 * this.tentWobble, 1 - Math.sin(this.tentWobble * 20) * 0.05 * this.tentWobble, 1); }
+  }
+
+  private portraits = new Map<string, string>();
+  /** A head-and-shoulders picture of a bowler (or 'batter') on the menu stage, for the trading cards (0.7.0). */
+  portrait(id: string): string | null {
+    const hit = this.portraits.get(id);
+    if (hit) return hit;
+    const r = this.world.scenery.host.renderer;
+    const p = id === 'batter' ? this.cast.nonStriker : this.cast.bowlers.get(id as 'ravi');
+    if (!r || !p || this.phase !== 'menu') return null;
+    this.cast.menuStage(this.realT);
+    this.cast.sync();
+    const S = 256, rt = new THREE.WebGLRenderTarget(S, S, { colorSpace: THREE.SRGBColorSpace, samples: 4 });
+    const cam = new THREE.PerspectiveCamera(24, 1, 0.1, 400);
+    const at = p.group.position, top = p.height;
+    cam.position.set(at.x + 0.35, top * 0.9, at.z + 3.1);
+    cam.lookAt(at.x, top * 0.78, at.z);
+    const old = r.getRenderTarget();
+    r.setRenderTarget(rt); r.render(this.world.scene, cam); r.setRenderTarget(old);
+    const px = new Uint8Array(S * S * 4);
+    r.readRenderTargetPixels(rt, 0, 0, S, S, px);
+    rt.dispose();
+    const c = document.createElement('canvas'); c.width = c.height = S;
+    const g = c.getContext('2d')!, img = g.createImageData(S, S);
+    for (let y = 0; y < S; y++) img.data.set(px.subarray((S - 1 - y) * S * 4, (S - y) * S * 4), y * S * 4);
+    g.putImageData(img, 0, 0);
+    const url = c.toDataURL('image/jpeg', 0.88);
+    this.portraits.set(id, url);
+    return url;
   }
 
   /** For the menu camera: snap straight to the batting view (used by ?autostart tests). */

@@ -14,6 +14,28 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.7.0 (11 Dec 2026): visuals, main menu, Ravi's bowling, Nana re-skinned
+
+- Toon look: src/render/toon.ts (3-step toon gradient + rim light uniform RIM, set by scenery per ground/time;
+  addOutline() adds back-face skinned twins as an ink outline). Every Tripo puppet and the hero use it.
+- Turf: scenery.buildBlades (5-blade tufts with gusts). Weather: src/render/weather.ts (sun / drizzle with
+  umbrellas in the crowd / rainbow; ?weather= forces one, ?test always sun). Stadium big screen:
+  src/render/bigscreen.ts (live batter face, SIX/FOUR/OUT cards). Ball trails per timing grade, small gold rings on
+  hits (fx.setTrail, fx.impact). Crowd ducks a six coming in (world.crowdDuck). Per-ground vignette (CSS),
+  floodlight glow + beams at night, tilt-shift blur on menus and replays.
+- Menu: live 3D stage of the cast idling (Cast.menuStage, Cast.STAGE behind the bowler's end) with a slow orbit
+  camera, scoreboard WELCOME, painted SLOGGERS logo (assets/ui/slg_logo.webp, made in ChatGPT), bowler trading
+  cards with 3D portraits (game.portrait), button shine + cricket-ball cursor.
+- Bowling: game.poseBowler is a real action (ball at the chest in the run-up, gather, bound side-on, front arm up,
+  bowling arm over the top, follow-through). The ball sits in the puppet's palm (Cast.palmOf) and the first part
+  of its flight blends from the hand to the physics release point (releaseGap), so nothing about the flight
+  changes. Puppet.facePalm turns palms inwards (PuppetPose.palmIn).
+- Nana: Tripo's skin weights tied her cardigan, head and far leg to her arms. tools/tripo/reweight.py re-skins a
+  Tripo GLB with Blender bone heat plus a body/arm split by distance from the middle (Nana: --arm-x 0.118
+  --arm-top 0.56), then prep_glb + pack_glb + scripts/pack-models.sh as before. Puppet.unweb tries big arm poses
+  at load and cuts triangles that stretch past 3.5x (arm modelled touching the body); materials go double-sided
+  where it cut, so a gap shows clothes, not the dark outline. ?seam= changes the limit for testing.
+
 ## 0.6.0 (11 Dec 2026): Tripo cast, faces, idles, ElevenLabs sound and music
 
 - Characters: six Tripo Studio models made in Philip's own Tripo account (HD multiview, Auto Rig), files

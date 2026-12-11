@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import type { Assets } from './assets';
+import { RIM } from './toon';
 import { Person } from './people';
 import { BOUNDARY_R, FIELD_CENTRE } from '../sim/physics';
 
@@ -69,6 +70,7 @@ export class Scenery {
   private sheep: { m: THREE.Object3D; seed: number }[] = [];
   private seaMat: THREE.MeshLambertMaterial | null = null;
   private floodLamps: THREE.Mesh[] = [];
+  private beamMat: THREE.ShaderMaterial | undefined;
   readonly dog: THREE.Object3D | null = null;
   private dogHome = new THREE.Vector3(); private dogGoal: THREE.Vector3 | null = null; private dogBack = 0;
   private kids: Person[] = [];
@@ -79,6 +81,9 @@ export class Scenery {
   private blades: THREE.InstancedMesh | null = null;
   private bladeU = { uTime: { value: 0 } };
   private look: Look = { ...LOOKS.afternoon };
+  /** 0..1: how rainy the light is (set by World.setWeather): duller sky, softer sun, more cloud. */
+  wet = 0;
+  private lastK = 0;
 
   constructor(public host: SceneryHost, private assets: Assets) {
     const s = host.scene;
@@ -281,6 +286,20 @@ export class Scenery {
       const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: canvasTex(64, 64, c => { const gr = c.createRadialGradient(32, 32, 2, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,230,1)'); gr.addColorStop(0.3, 'rgba(255,245,215,0.5)'); gr.addColorStop(1, 'rgba(255,245,215,0)'); c.fillStyle = gr; c.fillRect(0, 0, 64, 64); }), transparent: true, depthWrite: false, fog: false }));
       halo.position.copy(m.position).add(new THREE.Vector3(0, 35, 0)); halo.scale.setScalar(22);
       g.add(halo); this.floodLamps.push(halo as unknown as THREE.Mesh);
+      // 0.7.0 bloom: a wide soft glow round each lamp and a faint beam of light down onto the field
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: halo.material.map, color: 0xbfd4ff, transparent: true, opacity: 0.35, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
+      glow.position.copy(halo.position); glow.scale.setScalar(70);
+      g.add(glow); this.floodLamps.push(glow as unknown as THREE.Mesh);
+      const top = halo.position.clone(), aim = new THREE.Vector3(FIELD_CENTRE.x * 0.5 + top.x * 0.15, 0, FIELD_CENTRE.z * 0.5 + top.z * 0.15);
+      const len = top.distanceTo(aim);
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 22, len, 24, 1, true), this.beamMat ??= new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+        vertexShader: 'varying float vY; varying vec3 vN; varying vec3 vV; void main() { vY = uv.y; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
+        fragmentShader: 'varying float vY; varying vec3 vN; varying vec3 vV; void main() { float side = pow(abs(dot(vN, vV)), 1.5); float a = vY * vY * 0.07 * side; gl_FragColor = vec4(vec3(0.85, 0.9, 1.0) * a, 1.0); }',
+      }));
+      beam.position.copy(top).add(aim).multiplyScalar(0.5);
+      beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), top.clone().sub(aim).normalize());
+      g.add(beam); this.floodLamps.push(beam);
     }
   }
 
@@ -365,19 +384,21 @@ export class Scenery {
     line(140, 160, BOUNDARY_R + 4.6, 2.4);
   }
 
-  /** Grass tufts round the square, swaying in the breeze. */
+  /** Grass tufts round the square, swaying in the breeze (0.7.0: lusher, lit from above on both sides, gusts that
+   *  roll across the outfield). */
   private buildBlades(): void {
     const tuft = new THREE.BufferGeometry();
     const p: number[] = [], c: number[] = [];
-    for (let i = 0; i < 3; i++) {
-      const a = i * 2.1, w = 0.025, h = 0.09 + i * 0.02;
+    for (let i = 0; i < 5; i++) {
+      const a = i * 1.26 + 0.3, w = 0.018, h = 0.05 + (i % 3) * 0.018, off = 0.03;
+      const ox = Math.cos(a * 2.3) * off, oz = Math.sin(a * 2.3) * off;
       const dx = Math.cos(a) * w, dz = Math.sin(a) * w;
-      p.push(-dx, 0, -dz, dx, 0, dz, Math.cos(a + 1) * 0.02, h, Math.sin(a + 1) * 0.02);
-      c.push(0.16, 0.36, 0.1, 0.16, 0.36, 0.1, 0.42, 0.66, 0.2);
+      p.push(ox - dx, 0, oz - dz, ox + dx, 0, oz + dz, ox + Math.cos(a + 1.6) * 0.025, h, oz + Math.sin(a + 1.6) * 0.025);
+      c.push(0.1, 0.3, 0.05, 0.1, 0.3, 0.05, 0.34, 0.62, 0.14);
     }
     tuft.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
     tuft.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
-    // lit like the ground under them (no normals = black blades)
+    // lit like the ground under them
     tuft.setAttribute('normal', new THREE.Float32BufferAttribute(p.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     const u = this.bladeU;
@@ -385,19 +406,24 @@ export class Scenery {
       Object.assign(sh.uniforms, u);
       sh.vertexShader = 'uniform float uTime;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
         vec4 ip = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        transformed.x += sin(uTime * 2.2 + ip.x * 0.4 + ip.z * 0.3) * 0.03 * position.y * 10.0;`);
+        float gust = 0.5 + 0.5 * sin(uTime * 1.1 - ip.x * 0.09 - ip.z * 0.06);
+        float sway = sin(uTime * 2.6 + ip.x * 0.4 + ip.z * 0.3) * 0.35 + gust * 0.9;
+        transformed.x += sway * position.y * 0.55;
+        transformed.z += gust * position.y * 0.25;`);
+      // both sides lit from above (a back face would otherwise be lit from below and go black)
+      sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n  normal = normalize( vNormal );');
     };
-    const N = 2600;
+    const N = 7000;
     const im = new THREE.InstancedMesh(tuft, mat, N);
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
     let n = 0;
     for (let i = 0; n < N && i < N * 4; i++) {
-      const a = hash(i * 3.1) * Math.PI * 2, r = 3 + Math.sqrt(hash(i * 7.7)) * 30;
+      const a = hash(i * 3.1) * Math.PI * 2, r = 2.6 + Math.pow(hash(i * 7.7), 0.7) * 34;
       const x = Math.sin(a) * r, z = -10 - Math.cos(a) * r;
-      if (Math.abs(x) < 2.2 && z > -23 && z < 3) continue;      // keep off the pitch
-      if (z > 1.5) continue;                                     // nothing right under the camera
+      if (Math.abs(x) < 1.75 && z > -22.6 && z < 2.6) continue;      // keep off the pitch
+      if (z > 1.5 && Math.abs(x) < 4) continue;                     // nothing right under the camera
       q.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, hash(i) * 6.28);
-      const k = 0.8 + hash(i * 1.9) * 0.8; sc.set(k, k, k);
+      const k = 0.9 + hash(i * 1.9) * 0.9; sc.set(k * 1.2, k, k * 1.2);
       m4.compose(new THREE.Vector3(x, 0, z), q, sc);
       im.setMatrixAt(n++, m4);
     }
@@ -459,15 +485,20 @@ export class Scenery {
 
   /** k: how far through the innings (0 first ball .. 1 last), for the light. */
   setTime(k: number): void {
+    this.lastK = k;
     const [a, b] = GROUND_TIMES[this.ground];
     const A = LOOKS[a], B = LOOKS[b];
     const L = this.look;
     const num = (x: keyof Look) => (A[x] as number) + ((B[x] as number) - (A[x] as number)) * k;
     for (const key of ['sunI', 'elev', 'azim', 'hemiI', 'exposure', 'night', 'clouds'] as const) (L[key] as number) = num(key);
+    const w = this.wet * (1 - L.night * 0.6);
+    L.clouds = Math.min(1, L.clouds + w * 0.8);
     const u = this.skyMat.uniforms;
     mixHex(A.top, B.top, k, u.top.value); mixHex(A.horizon, B.horizon, k, u.horizon.value); mixHex(A.bottom, B.bottom, k, u.bottom.value);
+    if (w > 0) { u.top.value.lerp(new THREE.Color(0x7d8a9c), w * 0.7); u.horizon.value.lerp(new THREE.Color(0xb9c1c8), w * 0.6); }
     const sun = this.host.sun;
-    mixHex(A.sun, B.sun, k, sun.color); sun.intensity = L.sunI;
+    mixHex(A.sun, B.sun, k, sun.color); sun.intensity = L.sunI * (1 - w * 0.5);
+    if (w > 0) sun.color.lerp(new THREE.Color(0xdfe6ee), w * 0.5);
     const el = L.elev * deg, az = L.azim * deg;
     const dir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
     sun.position.copy(sun.target.position).addScaledVector(dir, 90);
@@ -476,6 +507,7 @@ export class Scenery {
     mixHex(A.hemiSky, B.hemiSky, k, hemi.color); mixHex(A.hemiGround, B.hemiGround, k, hemi.groundColor); hemi.intensity = L.hemiI;
     const fog = this.host.scene.fog as THREE.Fog;
     mixHex(A.fog, B.fog, k, fog.color);
+    if (w > 0) fog.color.lerp(new THREE.Color(0xaab4bf), w * 0.6);
     if (this.host.renderer) this.host.renderer.toneMappingExposure = L.exposure;
     if (this.cloudMat) {
       this.cloudMat.opacity = Math.min(1, 1.05 * L.clouds + 0.15);
@@ -487,7 +519,14 @@ export class Scenery {
     }
     this.cloudUniforms.uCloudK.value = 0.22 * L.clouds * (1 - L.night);
     for (const l of this.floodLamps) l.visible = L.night > 0.2;
+    // the cartoon rim light: the sun's colour by day, cool blue under the floodlights
+    RIM.colour.value.copy(sun.color).lerp(new THREE.Color(0xa8c8ff), Math.min(1, L.night * 1.4));
+    RIM.strength.value = (0.5 + 0.25 * L.night) * (1 - w * 0.4);
+    document.documentElement.dataset.ground = this.ground;
   }
+
+  /** Light again at the same time of day (after the weather changes). */
+  refresh(): void { this.setTime(this.lastK); }
 
   /** A ball has pitched here: leave a mark. */
   pitchMark(x: number, z: number): void {
