@@ -14,6 +14,26 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.8.0 (11 Dec 2026): animations
+
+- Shot library (batter.ts styleFor/contactKey/KEYS.follow*): PULL and CUT for balls above ~1 m (cut when aiming
+  off side), FLICK (aim hard to leg) and COVER DRIVE (aim hard off) for drives. Pose only: the ball's flight still
+  comes from the shot type. The timing call names the style ("PERFECT PULL!").
+- Signature bowling (game.poseBowler/poseBowlerAfter): Ravi sprints; Tilly skips in and pirouettes after letting
+  go; Nana shuffles in short steps and windmills her arm round once more before releasing, with a "hup" hop.
+- Foot planting: run cycles take their phase from the distance covered (game.runPhase).
+- Celebrations (src/render/celebrate.ts): Ravi's aeroplane loop, Tilly's twirl hops, Nana's jig with fist pumps,
+  a fielder who holds a catch jogs off with the ball up. Six: bat raised, a twirl, raised again.
+- Dives slide on along the grass and pop up into the catch celebration.
+- CastPuppet.sync: squash and stretch from the hips' vertical speed (spring, squash on landing) applied to the
+  puppet group's scale; heads turn towards Cast.lookAt (the ball in play), up to ~60 degrees off the chest.
+- Batter reactions: beaten -> wince + look back at the keeper (KEYS.beaten, lookBack); edged -> look back.
+  Bowled: stumps and bails fly harder and bounce/cartwheel, with 0.7 s of slow motion.
+- Faces: game.faceBowler (grin when you're beaten or edge it, gasp at a perfect hit).
+- Crowd moments: once a match the dog zig-zags across the outfield (scenery.invade; ?dog forces it on ball 2,
+  ?test turns it off); a Mexican wave starts now and then between balls.
+- Nana's reweight now also sends skin-coloured vertices below the waist to the hands (tools/tripo/reweight.py).
+
 ## 0.7.0 (11 Dec 2026): visuals, main menu, Ravi's bowling, Nana re-skinned
 
 - Toon look: src/render/toon.ts (3-step toon gradient + rim light uniform RIM, set by scenery per ground/time;

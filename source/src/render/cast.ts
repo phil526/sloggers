@@ -13,6 +13,7 @@ import { toonMaterial, addOutline } from './toon';
 import { type Fielder, fieldPositions, type BowlerDef } from '../sim/physics';
 
 const tv = new THREE.Vector3();
+const q0 = new THREE.Quaternion(), qId = new THREE.Quaternion();
 const inv = new THREE.Matrix4(), cq = new THREE.Quaternion(), ca = new THREE.Vector3(), cb = new THREE.Vector3(), cc = new THREE.Vector3();
 
 let castMat: THREE.MeshLambertMaterial | null = null;
@@ -35,6 +36,10 @@ export class CastPuppet {
   private readonly shoulder: THREE.Vector3[];
 
   face: FaceKit | null = null;
+  /** Squash and stretch (0.8.0): a spring driven by how fast the hips go up and down. */
+  private sq = 0; private sqV = 0; private lastY = NaN; private lastVy = 0; private lastT = 0;
+  private readonly headQ = new THREE.Quaternion();
+  private readonly headOff: THREE.Vector3;
 
   constructor(readonly toy: Person, readonly puppet: Puppet) {
     toy.group.add(puppet.group);
@@ -45,6 +50,7 @@ export class CastPuppet {
     this.armS = r.armLen / Math.max(0.2, toy.armLen);
     this.thigh = [0, 1].map(i => puppet.joint(i ? 'rThigh' : 'lThigh').sub(r.hip));
     this.shoulder = r.shoulders.map(v => v.clone().sub(r.hip));
+    this.headOff = puppet.joint('head').sub(r.hip);
   }
 
   /** Where a ball held in hand `i` (0 left, 1 right) sits, in world space: in the palm, just past the wrist. */
@@ -68,8 +74,34 @@ export class CastPuppet {
     inv.copy(t.group.matrixWorld).invert();
     const hipQ = t.root.quaternion;
     P.torso.multiplyQuaternions(hipQ, t.body.quaternion);
-    P.head.copy(P.torso);
     P.hip.copy(t.root.position).sub(t.hipJoint).multiplyScalar(this.legS).add(r.hip);
+    // heads follow the ball (0.8.0): turn the head towards t.look, up to about 60 degrees off the chest
+    cq.copy(P.torso);
+    if (t.look) {
+      ca.copy(t.look).applyMatrix4(inv).sub(cb.copy(this.headOff).applyQuaternion(P.torso).add(P.hip));
+      cc.set(0, 0, -1).applyQuaternion(P.torso);
+      if (ca.lengthSq() > 1e-4) {
+        ca.normalize();
+        const ang = Math.acos(Math.max(-1, Math.min(1, cc.dot(ca))));
+        q0.setFromUnitVectors(cc, ca);
+        if (ang > 1.05) q0.slerp(qId, 1 - 1.05 / ang);
+        cq.premultiply(q0);
+      }
+    }
+    if (this.lastT === 0 || time - this.lastT > 0.5) this.headQ.copy(cq); else this.headQ.slerp(cq, 0.22);
+    P.head.copy(this.headQ);
+    // squash and stretch: stretch while the hips move fast up or down, squash on landing, springing back
+    const dt = this.lastT ? Math.min(0.05, Math.max(0, time - this.lastT)) : 0;
+    if (dt > 0) {
+      const y = t.root.position.y, vy = Number.isNaN(this.lastY) ? 0 : (y - this.lastY) / dt;
+      if (this.lastVy < -0.7 && vy > -0.15) this.sqV -= Math.min(2.2, -this.lastVy * 1.1);    // landed
+      const want = Math.max(-0.1, Math.min(0.1, Math.abs(vy) * 0.07));
+      this.sqV += ((want - this.sq) * 160 - this.sqV * 14) * dt;
+      this.sq = Math.max(-0.18, Math.min(0.14, this.sq + this.sqV * dt));
+      this.lastY = y; this.lastVy = vy;
+    }
+    this.lastT = time || this.lastT;
+    this.puppet.group.scale.set(1 - this.sq * 0.5, 1 + this.sq, 1 - this.sq * 0.5);
     const L = t.hipJoint.y - 0.06;
     for (let i = 0; i < 2; i++) {
       const leg = t.legs[i];
@@ -224,7 +256,10 @@ export class Cast {
   }
 
   /** Copy every toy's pose onto its 3D character: call once a frame, after all the posing. */
+  /** What everyone's head follows (the ball in play), or null. */
+  lookAt: THREE.Vector3 | null = null;
   sync(): void {
+    for (const p of this.puppets) p.toy.look = this.lookAt;
     const now = performance.now() / 1000;
     const gasp = now < this.gaspUntil;
     for (const p of this.puppets) p.sync(now, gasp);

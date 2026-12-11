@@ -41,14 +41,50 @@ export const KEYS = {
   followScoop: key([0.05, 1.25, 0.3], [0.2, 0.85, 0.5], 0.0, 0.25, 0.3, 0.42),
   raise: key([-0.05, 1.78, -0.1], [0.05, 1, 0.15], 0.3, -0.1, 0, 0),
   slump: key([0.22, 0.62, 0.0], [0.25, -0.92, 0.3], 0.0, 0.55, 0, 0.04),
+  // 0.8.0 shot library follow-throughs
+  followPull: key([-0.38, 1.42, 0.16], [-0.35, 0.55, 0.76], 1.25, -0.02, -0.5, 0.06),
+  followCut: key([0.4, 1.0, -0.34], [0.75, -0.25, -0.6], -0.3, 0.3, -0.3, 0.14),
+  followFlick: key([-0.3, 1.18, -0.3], [-0.62, 0.5, 0.6], 0.85, 0.2, 0.6, 0.12),
+  followCover: key([0.06, 1.6, -0.32], [0.42, 0.78, 0.46], 0.3, 0.12, 1.1, 0.14),
+  // reactions
+  beaten: key([0.28, 0.9, 0.04], [0.35, -0.85, 0.3], -0.25, 0.2, 0, 0.06),
+  lookBack: key([0.26, 0.82, 0.1], [0.3, -0.9, 0.3], -0.9, 0.12, 0, 0.04),
+  twirl: key([-0.1, 1.5, -0.2], [0.05, 1, 0.1], 0.5, -0.05, 0, 0.02),
 };
+
+/** The shot library (0.8.0): what the swing looks like, from where the ball is and which way you aim.
+ *  The ball's flight still comes from the shot type; this only picks the batter's movement. */
+export type ShotStyle = 'pull' | 'cut' | 'flick' | 'cover' | '';
+export function styleFor(C: THREE.Vector3, shot: SwingShot, aim: number): ShotStyle {
+  if (shot === 'super' || shot === 'scoop') return '';
+  if (C.y > 1.05 && (shot === 'drive' || shot === 'slog' || shot === 'loft')) return aim > 0.25 ? 'cut' : 'pull';
+  if (shot === 'drive' || shot === 'ground') return aim < -0.45 ? 'flick' : aim > 0.45 ? 'cover' : '';
+  return '';
+}
+export const STYLE_LABEL: Record<Exclude<ShotStyle, ''>, string> = { pull: 'PULL', cut: 'CUT', flick: 'FLICK', cover: 'COVER DRIVE' };
 
 export type SwingShot = 'drive' | 'loft' | 'ground' | 'slog' | 'scoop' | 'super';
 
 /** The bat at the moment it meets the ball at `C` (world), with the batter standing at `spot`. */
-export function contactKey(C: THREE.Vector3, shot: SwingShot, aim: number, spot = BAT_SPOT): Key {
+export function contactKey(C: THREE.Vector3, shot: SwingShot, aim: number, spot = BAT_SPOT, style: ShotStyle = ''): Key {
   let D: THREE.Vector3, face: THREE.Vector3, twist: number, lean: number, stride: number, crouch: number;
-  if (shot === 'drive' || shot === 'ground' || shot === 'loft') {
+  if (style === 'pull') {
+    // back foot, horizontal bat across the chest, rolling the wrists to leg
+    D = n3(0.92, -0.12, 0.18); face = n3(-0.45, 0.1, -0.88);
+    twist = 0.65; lean = 0.04; stride = -0.45; crouch = 0.04;
+  } else if (style === 'cut') {
+    // back and across, the bat slicing down past off stump
+    D = n3(0.3, -0.45, -0.84); face = n3(1, -0.15, 0.05);
+    twist = -0.35; lean = 0.22; stride = -0.3; crouch = 0.1;
+  } else if (style === 'flick') {
+    // off the pads: straight bat, face turned to leg with the wrists
+    D = n3(-0.22, -0.95, 0.08); face = n3(-0.8, 0, -0.6);
+    twist = 0.35; lean = 0.36; stride = 0.9; crouch = 0.16;
+  } else if (style === 'cover') {
+    // big stride out to the pitch of the ball, face opened to the off side
+    D = n3(0.32, -0.92, 0.1); face = n3(0.6, 0, -0.8);
+    twist = 0.02; lean = 0.46; stride = 1.15; crouch = 0.2;
+  } else if (shot === 'drive' || shot === 'ground' || shot === 'loft') {
     // straight bat; along the ground the face is closed over the ball, lofted it opens up
     const tilt = shot === 'ground' ? 0.22 : shot === 'loft' ? -0.12 : 0;
     D = n3(0.06 + aim * 0.18, -0.95, 0.16 + tilt);
@@ -166,11 +202,14 @@ export class BatterRig {
   step(dz: number): void { this.spotTo.copy(BAT_SPOT); this.spotTo.z += dz; }
 
   /** Swing so the bat meets the ball at `C` exactly `inT` seconds from now, then follow through. */
-  swing(C: THREE.Vector3, shot: SwingShot, aim: number, inT: number): void {
-    const hit = contactKey(C, shot, aim, this.spotTo);
+  swing(C: THREE.Vector3, shot: SwingShot, aim: number, inT: number): ShotStyle {
+    const style = styleFor(C, shot, aim);
+    const hit = contactKey(C, shot, aim, this.spotTo, style);
     this.go(hit, Math.max(0.05, inT), 'in');
+    if (style) { this.then(style === 'pull' ? KEYS.followPull : style === 'cut' ? KEYS.followCut : style === 'flick' ? KEYS.followFlick : KEYS.followCover, 0.26, 'out', 0.7); return style; }
     const follow = shot === 'drive' ? KEYS.followDrive : shot === 'loft' ? KEYS.followLoft : shot === 'ground' ? KEYS.followGround : shot === 'scoop' ? KEYS.followScoop : KEYS.followSlog;
     this.then(follow, 0.26, 'out', 0.7);
+    return '';
   }
 
   update(dt: number): void {

@@ -1,5 +1,5 @@
 // Sloggers offline cache. The name changes with every release so old copies are cleared.
-const CACHE = 'sloggers-0.7.0';
+const CACHE = 'sloggers-0.8.0';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
