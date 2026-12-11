@@ -13,6 +13,7 @@ import type { FX } from './render/fx';
 import type { Audio, Sfx } from './audio/audio';
 import type { Input, Press } from './input';
 import { BatterRig, KEYS, BAT_SPOT } from './render/batter';
+import { personaIdle } from './render/idles';
 import { Cast, faceDir, type FielderView } from './render/cast';
 import { GROUND_NAME, type GroundId } from './render/scenery';
 
@@ -240,6 +241,7 @@ export class Game {
     this.input.dropSlog(); this.charge.on = false; this.tell.visible = false;
     this.setDrama(false); this.ui.runPrompt(null); this.ui.sixcam(false);
     this.world.setGround('village'); this.world.scenery.setTime(0.2); this.world.scenery.clearMarks();
+    this.audio.setScene('village', 'menu');
     this.bowlerP = this.cast.showBowler(null);
     this.ball.visible = false; this.ballShadow.visible = false;
     this.cast.reset(); this.rig.place(); this.rig.go(KEYS.stance, 0.3);
@@ -266,6 +268,7 @@ export class Game {
     this.camMode = 'intro';
     this.placeBowler(0);
     this.world.setGround(GROUND_OF[this.bowler.id]);
+    this.audio.setScene(GROUND_OF[this.bowler.id], this.bowler.id === 'nana' ? 'boss' : 'match');
     this.world.scenery.setTime(0); this.world.scenery.clearMarks();
     this.best = null; this.replayDone = false;
     this.ui.intro(this.bowler, GROUND_NAME[GROUND_OF[this.bowler.id]]);
@@ -317,6 +320,7 @@ export class Game {
     this.setDrama(false); this.ui.runPrompt(null); this.tell.visible = false;
     const lastBall = won && s.balls === this.bowler.balls;
     if (lastBall) { s.coins += 10; this.fx.confetti(new THREE.Vector3(0, 3, -8), 160); }
+    this.audio.duck(won ? 4 : 3);
     if (won) { s.coins += 25; this.audio.play('win', 0.8); this.audio.play('roar', 1); this.world.crowdMood = 2; this.world.crowdUntil = this.t + 6; this.fx.confetti(new THREE.Vector3(0, 2, -4), 140); this.rig.go(KEYS.raise, 0.3); this.rig.bounce = 1; this.ui.stamp(lastBall ? 'LAST-BALL WIN!' : 'YOU WIN!', 'win'); }
     else { this.audio.play('lose', 0.7); this.audio.play('groan', 0.6); this.rig.go(KEYS.slump, 0.5); this.bowlerMood = 'cheer'; }
     this.save.coins += s.coins;
@@ -406,7 +410,7 @@ export class Game {
       this.poseBowlerIntro(this.t);
       if (this.phaseT > 2.9) this.nextBall();
     } else if (ph === 'ready') {
-      this.bowlerP?.idle(this.t);
+      if (this.bowlerP) personaIdle(this.bowlerP, this.bowler.id, this.t, 0.2);
       if (this.phaseT > this.readyFor) { this.setPhase('runup'); this.bowlerMood = 'run'; }
     } else if (ph === 'runup') {
       // last-ball drama: the run-up in slow motion
@@ -459,7 +463,7 @@ export class Game {
     this.cast.updateKeeper(this.t, kMode as 'crouch' | 'stand' | 'take' | 'cheer', this.keeperTake >= 0 ? Math.min(1, this.keeperTake) : 0);
     if (this.keeperTake >= 0) this.keeperTake += dt * 3;
     this.cast.updateUmpire(this.t, this.umpSignal);
-    if (!(this.runsCalled > 0 && (ph === 'hit' || ph === 'after'))) this.cast.nonStriker?.idle(this.t, 2);
+    if (!(this.runsCalled > 0 && (ph === 'hit' || ph === 'after'))) { const ns = this.cast.nonStriker; if (ns) personaIdle(ns, 'batter', this.t, 0.6); }
 
     // the batter's eyes follow the ball
     if (this.ball.visible) this.rig.look.copy(this.ball.position);
@@ -509,7 +513,7 @@ export class Game {
         if (b.group.position.z > this.bowlerAt.z + 3.2) this.bowlerMood = 'idle';
       } else if (this.bowlerMood === 'cheer') b.cheer(this.t);
       else if (this.bowlerMood === 'despair') b.despair(this.t);
-      else b.idle(this.t);
+      else personaIdle(b, this.bowler.id, this.t, 0.2);
     }
   }
 
@@ -821,6 +825,7 @@ export class Game {
     if (this.hitDone) { this.updateThrow(dt); return; }
 
     if (o.kind === 'six') {
+      if (this.hitT < o.landT && this.hitT > 0.25) this.cast.gasp(0.5);
       if (this.hitT >= o.landT) {
         this.hitDone = true;
         // did it end inside something?

@@ -1,0 +1,20 @@
+{
+ "ravi_front": "539b134f-3513-4a39-8354-98e1477b0cfc",
+ "ravi_three_quarter": "cbe82582-219b-45e7-bd6e-f2c5ecaab69d",
+ "ravi_side": "087a0fc5-035e-4f70-95d3-ead42a6e5420",
+ "ravi_back": "a1c59a38-67dd-47dc-8655-2822bf768aa7",
+ "tilly_front": "70833ba6-5792-4750-b3fd-586dc2ef5449",
+ "tilly_three_quarter": "8fd31a82-4a5a-47c6-8499-fecbdf4284fd",
+ "tilly_side": "0423a257-31cc-4968-ba3c-1cfdace26769",
+ "tilly_back": "3aefea35-db1e-4265-8863-141c03bc511c",
+ "nana_front": "9c34880e-3890-4180-bc25-2423f0f6f010",
+ "nana_three_quarter": "c05c225d-a72c-4654-b3c0-978487c0a43e",
+ "nana_side": "f042d10e-62eb-4fc0-b645-d2f40ef0c18e",
+ "nana_back": "544132ef-a414-48d2-8ca4-dc1f1be30021",
+ "fielder_front": "19df2349-5fb7-4d3b-a17d-547597609440",
+ "fielder_back": "3bef0bc0-efaf-4f47-9b07-8c6001e890a4",
+ "keeper_front": "c037909d-1ae2-4d96-973b-7941e247809d",
+ "keeper_back": "c38f4ee8-9394-4b1b-89c9-ddf455291ff9",
+ "umpire_front": "3d4664eb-f1d3-4ad8-b36d-5c13fe367072",
+ "umpire_back": "0b5e7624-58e0-4ec7-b5a6-c8d59e6a0301"
+}
