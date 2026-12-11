@@ -182,6 +182,7 @@ export class Game {
   private swingStyle: ShotStyle = '';
   private bowlerFace: '' | 'grin' | 'pout' | 'gasp' = ''; private bowlerFaceUntil = 0;
   private dogBall = -1;
+  private readonly batterHead = new THREE.Vector3();
   private celebT0 = -1; private celebAt = new THREE.Vector3(); private celebYaw = 0; private despT0 = -1;
   hit: HitPlay | null = null;
   hitT = 0;
@@ -330,7 +331,7 @@ export class Game {
     const left = this.bowler.balls - s.balls, need = this.bowler.target - s.runs;
     const close = left === 1 || (left <= 2 && need <= 8) || (s.wkts === this.bowler.wickets - 1 && need <= 6 && left <= 3);
     this.setDrama(close ? `${left === 1 ? 'LAST BALL!' : left + ' BALLS LEFT!'} NEED ${need}` : false);
-    this.readyFor = moved ? 1.5 : this.drama ? 1.3 : 0.75;
+    this.readyFor = 1.8;          // 0.10.0: time for the bowler's walk back to the mark (it covers the field moving)
     // crowd moments (0.8.0): once a match the dog gets loose; now and then the crowd starts a Mexican wave
     if (!close && this.dogBall >= 0 && s.balls >= this.dogBall && this.world.scenery.invade(Math.random)) {
       this.dogBall = -1;
@@ -402,12 +403,30 @@ export class Game {
     const stride = 0.78;                    // the last part of the run-up is the delivery stride
     const ease = (x: number) => x * x * (3 - 2 * x);
     if (k < stride) {
-      this.placeBowler(k / stride);
+      // 0.10.0: the run builds from a jog to a sprint (distance grows faster than time), feet on the clip's stride
+      const x = k / stride, u = 0.4 * x + 0.6 * x * x;
+      this.placeBowler(u);
       // each bowler runs in their own way: Ravi sprints, Tilly skips, Nana shuffles in quick little steps
       const id = this.bowler.id;
-      b.run(this.runPhase(k / stride), id === 'nana' ? 0.45 : id === 'tilly' ? 0.8 : 1.1);
-      if (id === 'tilly') b.root.position.y += Math.abs(Math.sin(this.runPhase(k / stride) * 6)) * 0.05;
-      if (id === 'nana') { b.body.rotation.x = 0.12; b.body.rotation.z = Math.sin(this.runPhase(k / stride) * 6) * 0.08; }
+      b.run(this.runPhase(u), id === 'nana' ? 0.45 : id === 'tilly' ? 0.8 : 1.1);
+      if (id === 'tilly') b.root.position.y += Math.abs(Math.sin(this.runPhase(u) * 6)) * 0.05;
+      if (id === 'nana') { b.body.rotation.x = 0.12; b.body.rotation.z = Math.sin(this.runPhase(u) * 6) * 0.08; }
+      // the real motion: Ravi's sprint, Tilly's skipping run, Nana's waddle (the walk clip, quick), every stride
+      // timed to the ground covered, so the feet plant
+      const dist = u * (6 + this.bowler.runUp * 5.5);
+      const gathering = x > (0.6 / stride);
+      if (id === 'nana') {
+        b.play('walk', dist / 0.95 * 2.33, gathering);
+        b.roll = Math.sin(dist / 0.95 * Math.PI * 2) * 0.09; b.lean = 0.12;
+      } else if (id === 'tilly') {
+        const cyc = dist / 1.8;
+        b.play('run', cyc * 1.25, gathering);
+        b.hop = Math.abs(Math.sin(cyc * Math.PI * 2)) * 0.06; b.lean = 0.1;
+      } else {
+        b.play('run', dist / 2.5 * 1.25, gathering);
+        b.lean = 0.32 - 0.24 * x;                        // leaning into the run at first, tall at the crease
+      }
+      b.gaze = this.batterHead.set(this.rig.group.position.x, 1.45, this.rig.group.position.z);
       // the ball stays in the bowling hand, held in front of the chest (the front arm keeps pumping)
       const g = ease(Math.max(0, (k - 0.6) / (stride - 0.6)));          // the gather: both hands come up to the chin
       b.pointArm(1, tmp.set(-0.2, -0.45 + g * 0.75, -0.75));
@@ -419,8 +438,10 @@ export class Game {
       b.group.position.z += s * 0.6;
       b.rest();
       const bound = Math.min(1, s / 0.4), swing = ease(Math.max(0, (s - 0.4) / 0.6));
-      // the bound: a little jump, landing side-on and leaning back
-      b.root.position.y = b.hipJoint.y + Math.sin(bound * Math.PI) * 0.12 - swing * 0.08;
+      // the bound: a jump, landing side-on and leaning back (Ravi's is a real fast bowler's leap, knees tucked)
+      const leap = this.bowler.id === 'ravi' ? 0.3 : 0.12;
+      b.root.position.y = b.hipJoint.y + Math.sin(bound * Math.PI) * leap - swing * 0.08;
+      b.gaze = this.batterHead.set(this.rig.group.position.x, 1.45, this.rig.group.position.z);
       b.body.rotation.y = -1.1 * Math.min(1, bound * 1.6) * (1 - swing) + swing * 0.35;
       b.body.rotation.x = 0.15 * (1 - swing) - 0.14 * swing;
       // front arm: up high and reaching towards the batter, then pulled down to the hip
@@ -439,9 +460,57 @@ export class Game {
         if (this.bowler.id === 'tilly') { b.body.rotation.y -= 0.25 * (1 - swing); b.reachK[1] = 0.92; }
       }
       if (this.bowler.id === 'nana') { b.root.position.y = b.hipJoint.y - 0.04 + Math.sin(bound * Math.PI) * 0.05; b.body.rotation.x = 0.1; }
-      b.legs[0]?.rotation.set(-0.85 * (1 - swing) - 0.45 * swing, 0, 0);   // front knee up in the bound, then planted ahead
-      b.legs[1]?.rotation.set(0.3 + 0.3 * swing, 0, 0);
+      const tuck = this.bowler.id === 'ravi' ? 1.35 : 1;
+      b.legs[0]?.rotation.set(-0.85 * tuck * (1 - swing) - 0.45 * swing, 0, 0);   // front knee up in the bound, then planted ahead
+      b.legs[1]?.rotation.set(0.3 + (this.bowler.id === 'ravi' ? 0.35 * Math.sin(bound * Math.PI) : 0) + 0.3 * swing, 0, 0);
+      // Tilly's wrist: a sharp flick as the ball goes (the spin)
+      if (this.bowler.id === 'tilly' && swing > 0.7) b.flick = -1.6 * Math.min(1, (swing - 0.7) / 0.2);
     }
+  }
+
+  /** The walk back to the mark (0.10.0, animation idea 3): back to the batter, the last few strides to the mark,
+   *  turn, shine the ball on the trousers, a little bounce on the toes, then the run-up. `T` = how long it has. */
+  private poseWalkBack(t: number, T: number): void {
+    const b = this.bowlerP; if (!b) return;
+    const id = this.bowler.id;
+    this.placeBowler(0);
+    const mark = tmp.copy(b.group.position);
+    const walkEnd = Math.max(0.4, T - 0.85), back = Math.min(2.6, walkEnd * 2.2);
+    if (t > T + 2) { personaIdle(b, id, this.t, 0.2); return; }        // waiting longer (the dog's on): idle at the mark
+    if (t < walkEnd) {
+      const k = t / walkEnd;
+      b.group.position.z = mark.z + back * (1 - k);
+      faceDir(b.group, 0, -1);
+      b.idle(this.t, 0);
+      const d = back * k;
+      b.play('walk', d / (id === 'nana' ? 0.8 : 1.5) * 2.33);
+      if (id === 'nana') b.roll = Math.sin(d / 0.8 * Math.PI * 2) * 0.07;
+    } else if (t < walkEnd + 0.3) {
+      // turn at the mark
+      const k = (t - walkEnd) / 0.3, e = k * k * (3 - 2 * k);
+      b.group.rotation.y += Math.PI * (1 - e);
+      b.idle(this.t, 0);
+      b.play('walk', back / 1.5 * 2.33 + (t - walkEnd) * 1.2);
+    } else if (t < T - 0.2) {
+      // shining the ball: rubbed hard on the right thigh, eyes down the pitch
+      b.rest();
+      const r = Math.sin(this.t * 20);
+      b.body.rotation.x = 0.18; b.body.rotation.y = 0.2;
+      b.pointArm(1, tmp2.set(0.18, -0.85, -0.3 + r * 0.3));
+      b.reachK[1] = 0.8;
+      b.pointArm(0, tmp2.set(-0.25, -0.9, -0.2));
+      b.gaze = this.batterHead.set(this.rig.group.position.x, 1.45, this.rig.group.position.z);
+    } else {
+      // up on the toes, ready
+      const k = (t - (T - 0.2)) / 0.2;
+      b.rest();
+      b.root.position.y = b.hipJoint.y + Math.sin(Math.min(1, k) * Math.PI) * 0.06;
+      b.pointArm(1, tmp2.set(-0.2, -0.45, -0.75)); b.reachK[1] = 0.55;
+      b.gaze = this.batterHead.set(this.rig.group.position.x, 1.45, this.rig.group.position.z);
+    }
+    // the ball's in the hand from now on
+    this.ball.visible = true;
+    this.ball.position.copy(this.handBall());
   }
 
   /** Foot planting (0.8.0): the run cycle's phase comes from the distance covered, so feet don't slide. Returns a
@@ -484,7 +553,7 @@ export class Game {
       this.poseBowlerIntro(this.t);
       if (this.phaseT > 2.9) this.nextBall();
     } else if (ph === 'ready') {
-      if (this.bowlerP) personaIdle(this.bowlerP, this.bowler.id, this.t, 0.2);
+      this.poseWalkBack(this.phaseT, this.readyFor);
       if (this.phaseT > this.readyFor) { this.setPhase('runup'); this.bowlerMood = 'run'; }
     } else if (ph === 'runup') {
       // last-ball drama: the run-up in slow motion
@@ -530,8 +599,9 @@ export class Game {
     this.updateRunners(dt);
 
     // fielders, keeper, umpire, non-striker
-    const crouch = ph === 'runup' || ph === 'ball';
-    this.cast.updateFielders(this.t, dt, this.ball.visible ? this.ball.position : null, crouch);
+    const runK = ph === 'runup' ? Math.min(1, this.phaseT / this.bowler.runUp) : ph === 'ball' ? 1 : 0;
+    const crouch = (ph === 'runup' && runK > 0.85) || ph === 'ball';
+    this.cast.updateFielders(this.t, dt, this.ball.visible ? this.ball.position : null, crouch, runK);
     this.updateChasers(dt);
     const kMode = this.keeperTake >= 0 ? 'take' : ph === 'runup' || ph === 'ball' ? 'crouch' : (this.stats?.wkts && this.umpSignal === 'out' && ph === 'after') ? 'cheer' : 'stand';
     this.cast.updateKeeper(this.t, kMode as 'crouch' | 'stand' | 'take' | 'cheer', this.keeperTake >= 0 ? Math.min(1, this.keeperTake) : 0);
@@ -601,7 +671,7 @@ export class Game {
       } else if (this.bowlerMood === 'run') {
         b.group.position.z += dt * 4;
         b.run(this.t, 0.7);
-        b.play('run', this.t * 0.85);
+        b.play('run', (b.group.position.z - this.bowlerAt.z) / 2.4 * 1.25);
         if (b.group.position.z > this.bowlerAt.z + 3.2) this.bowlerMood = 'idle';
       } else if (this.bowlerMood === 'cheer') {
         if (this.celebT0 < 0) { this.celebT0 = this.t; this.celebAt.copy(b.group.position); this.celebYaw = b.group.rotation.y; }
@@ -905,11 +975,13 @@ export class Game {
       const isMain = (o.kind === 'caught' || o.kind === 'fielded') && o.by === i;
       if (fv.mode === 'run') {
         const k = c.t > 0.33 ? Math.max(0, Math.min(1, (this.hitT - 0.32) / Math.max(0.05, c.t - 0.32))) : 1;
+        tmp2.copy(fv.pos);
         fv.pos.lerpVectors(from, tmp.set(c.to.x, 0, c.to.z), k);
+        const moved = tmp2.distanceTo(fv.pos);
         if (isMain && o.kind === 'caught' && o.dive && k > 0.75) { fv.mode = 'dive'; fv.diveSide = Math.sign((c.to.x - from.x) || 1); fv.modeT = 0; }
         else {
           const dx = c.to.x - from.x, dz = c.to.z - from.z;
-          if (k < 1) { faceDir(p.group, dx, dz); p.run(this.t + fv.seed, 1); p.play('run', (this.t + fv.seed) * 1.25); }
+          if (k < 1) { faceDir(p.group, dx, dz); p.run(this.t + fv.seed, 1); p.play('run', fv.stride(moved, 3.0, 1.25)); }
           else if (!isMain) { faceDir(p.group, this.ball.position.x - fv.pos.x, this.ball.position.z - fv.pos.z); p.ready(this.t, fv.seed); }
           // the catcher gets set and leaps for it: the clip's hands meet the ball 1.1 s in
           if (isMain && o.kind === 'caught' && !o.dive) { const ct = 1.1 - (o.t - this.hitT); if (ct > 0.45) p.play('football_catch', ct); }
@@ -1104,12 +1176,12 @@ export class Game {
     if (ns) {
       const z0 = dir > 0 ? 0 : RUN_LEN;
       ns.group.position.set(this.cast.nonStrikerHome.x, 0, this.cast.nonStrikerHome.z + z0 + dir * into);
-      if (moving) { faceDir(ns.group, 0, dir); ns.run(this.t, 1.2); ns.play('run', this.t * 1.3); } else { ns.idle(this.t, 2); ns.play('idle', this.t + 1); }
+      if (moving) { faceDir(ns.group, 0, dir); ns.run(this.t, 1.2); ns.play('run', dist / 3.2 * 1.25); } else { ns.idle(this.t, 2); ns.play('idle', this.t + 1); }
     }
     // the hero runs the other way
     const r = this.rig.run;
     r.on = moving || (this.runFrozen && dist < total);
-    if (r.on) { r.dir = dir > 0 ? -1 : 1; r.z = dir > 0 ? -into : -RUN_LEN + into; }
+    if (r.on) { r.dir = dir > 0 ? -1 : 1; r.z = dir > 0 ? -into : -RUN_LEN + into; r.left = RUN_LEN - into; }
     else if (!this.ranDone && dist >= total) { this.ranDone = true; this.rig.place(); this.rig.go(KEYS.stance, 0.2); }
   }
 

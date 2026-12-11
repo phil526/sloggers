@@ -14,6 +14,26 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.10.0 (11 Dec 2026): 10 animation upgrades
+
+1-4 Ravi's bowling (game.poseBowler): run-up position eases from a jog to a sprint (u = 0.4x + 0.6x^2), the run clip
+  timed to ground covered (2.5 m a loop), lean (Person.lean, 0.32 -> 0.08), head on the batter (Person.gaze ->
+  Puppet.aimHead), gather = clip on the legs only (play(..., lower=true)), bigger knees-up leap (0.3 m). Walk back
+  (poseWalkBack, ready phase now 1.8 s): walk clip away from the batter, turn at the mark, shine the ball on the thigh,
+  bounce on the toes; ball shown in the 3D palm throughout.
+5 Tilly: run clip + skip hop (Person.hop -> Puppet.liftHips), wrist flick after release (Person.flick). Nana: walk clip
+  fast + waddle roll (Person.roll).
+6 Feet: FielderView.stride(d, cycle, len) advances run/walk clips by metres covered; non-striker and bowler run-off too.
+7 Fielders walk in up to 2.2 m during the run-up (updateFielders walkIn), crouch at 85%, walk back after.
+8 Hero batter (batter.ts poseRun): run clip on the legs, then over the last 1.6 m of each length a lunge sliding the
+  bat out along the turf (run.left from game). Non-striker carries a bat (Cast.nsBat, follows the 3D right palm).
+9 Puppet.smooth(dt): inertialisation; a bone that jumps (>0.22 rad and >3x last frame's change) keeps its shown
+  rotation as an offset that decays over ~0.09 s. Hips position the same.
+10 Sway: Puppet.makeFlex() writes aFlex (x hair/hat/bun = outer top of head, y = coat tails below the hips);
+  toonMaterial(map, tint, sway) + addOutline(root, sway) move them by per-character uniforms from two springs
+  trailing the head and hips (CastPuppet.swayStep). Each Tripo character now has its own material (same program).
+Batter direction note: in poseRun the torso Euler(-x) leans forward; bat blade = +D.
+
 ## 0.9.0 (11 Dec 2026): real motion clips (Tripo)
 
 - 14 of Tripo Studio's ready-made motions (free to apply; custom AI motions cost 20 credits) applied to the umpire
