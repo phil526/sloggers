@@ -9,7 +9,7 @@ import type { Assets } from './assets';
 import { Person, Puppet, type PuppetPose } from './people';
 import { personaIdle } from './idles';
 import { FaceKit, type Mood } from './faces';
-import { toonMaterial, addOutline } from './toon';
+import { toonMaterial, addOutline, newSway, type Sway } from './toon';
 import { motions, type MotionClip } from './motions';
 import { type Fielder, fieldPositions, type BowlerDef } from '../sim/physics';
 
@@ -42,7 +42,13 @@ export class CastPuppet {
   private readonly headQ = new THREE.Quaternion();
   private readonly headOff: THREE.Vector3;
   /** Motion clips playing (0.9.0): the newest last; each fades in over the ones below, then they drop away. */
-  private readonly layers: { clip: MotionClip; t: number; w: number }[] = [];
+  private readonly layers: { clip: MotionClip; t: number; w: number; lower?: boolean }[] = [];
+  /** Hair and clothes (0.10.0): springs that trail the head and the hips; their lag sways the flexible parts. */
+  sway: Sway | null = null;
+  private readonly spr = [new THREE.Vector3(), new THREE.Vector3()];
+  private readonly sprV = [new THREE.Vector3(), new THREE.Vector3()];
+  private sprOn = false;
+  private readonly m3 = new THREE.Matrix3();
   private layerT = 0;
 
   constructor(readonly toy: Person, readonly puppet: Puppet) {
@@ -134,7 +140,37 @@ export class CastPuppet {
     }
     this.puppet.pose(P);
     this.motion(time);
+    // over the clip: a lean into the run, a hop, and the eyes on the batter
+    if (t.lean) this.puppet.bend('spine', tv.set(1, 0, 0), -t.lean);
+    if (t.hop) this.puppet.liftHips(t.hop);
+    if (t.roll) this.puppet.bend('spine', tv.set(0, 0, 1), t.roll);
+    if (t.flick) { this.puppet.joint('rHand', ca).sub(this.puppet.joint('rFore', cb)); if (ca.lengthSq() > 1e-6) this.puppet.bend('rFore', ca.normalize(), t.flick); }
+    if (t.gaze) this.puppet.aimHead(ca.copy(t.gaze).applyMatrix4(inv), 1.0, 1);
+    if (time) { this.puppet.smooth(dt || 1 / 60); this.swayStep(dt); }
   }
+
+  /** Two damped springs chase the head and the hips; how far they trail is the sway. */
+  private swayStep(dt: number): void {
+    const S = this.sway; if (!S || !this.mesh) return;
+    const hb = this.puppet.bone('head'), pb = this.puppet.bone('hips');
+    if (!hb || !pb) return;
+    const H = this.toy.height || 1.5;
+    for (let i = 0; i < 2; i++) {
+      (i ? pb : hb).getWorldPosition(cb);
+      const x = this.spr[i], v = this.sprV[i];
+      if (!this.sprOn || dt <= 0) { if (!this.sprOn) { x.copy(cb); v.set(0, 0, 0); } continue; }
+      const k = i ? 90 : 140, c = i ? 9 : 11;
+      v.addScaledVector(cc.subVectors(cb, x), k * dt).multiplyScalar(Math.max(0, 1 - c * dt));
+      x.addScaledVector(v, dt);
+      cc.subVectors(x, cb);
+      const max = H * (i ? 0.05 : 0.035);
+      if (cc.length() > max) { cc.setLength(max); x.copy(cb).add(cc); }
+      this.m3.setFromMatrix4(this.mesh.matrixWorld).invert();
+      (i ? S.cloth : S.hair).value.copy(cc).multiplyScalar(i ? 1.0 : 1.3).applyMatrix3(this.m3);
+    }
+    this.sprOn = true;
+  }
+  mesh: THREE.SkinnedMesh | null = null;
 
   /** Blend the toy's chosen clip (toy.play) over the pose: fade in over ~0.2 s, cross-fade on a change, fade out. */
   private motion(time: number): void {
@@ -155,10 +191,10 @@ export class CastPuppet {
     if (want) {
       if (!top || top.clip !== want) {
         if (Ls.length >= 2) Ls.shift();
-        top = { clip: want, t: t.clipT, w: 0 }; Ls.push(top);
+        top = { clip: want, t: t.clipT, w: 0, lower: t.clipLower }; Ls.push(top);
         if (fresh) top.w = 1;                                   // no fade in from a pose nobody saw
       }
-      top.t = t.clipT;
+      top.t = t.clipT; top.lower = t.clipLower;
       top.w = Math.min(1, top.w + dt / 0.2);
       if (top.w >= 1 && Ls.length > 1) Ls.splice(0, Ls.length - 1);
     } else if (Ls.length) {
@@ -173,7 +209,6 @@ export class CastPuppet {
 const MENU_CLIPS: Record<string, string> = { ravi: 'warm_up', batter: 'idle', tilly: 'dance_02', nana: 'clap' };
 
 /** Lambert materials for the Tripo cast, one per model and tint (the nine fielders share one model, gently tinted). */
-const tripoMats = new Map<string, THREE.Material>();
 const FIELDER_TINT: Record<string, number> = { fielder: 0xffffff, fielder_b: 0xfff4ea, fielder_c: 0xf1f3ff };
 
 /** A skinned cast member for `toy` from the model `key`, sized to the toy, or null without the model. */
@@ -187,17 +222,19 @@ function dress(assets: Assets, key: string, toy: Person, height?: number): CastP
   let modelH = 1.5;
   if (key !== 'batter') { const bb = new THREE.Box3().setFromObject(scene); modelH = Math.max(0.5, bb.max.y - bb.min.y); }
   let p: Puppet;
+  let sway: Sway | undefined;
   if (key === 'batter') p = new Puppet(scene, assets.batterModel!.texture, height ?? 1.72);
   else if (tm) {
-    const mk = key + ':' + tk;
-    let m = tripoMats.get(mk);
-    if (!m) { m = toonMaterial(tm.texture, FIELDER_TINT[key] ?? 0xffffff); tripoMats.set(mk, m); }
-    p = new Puppet(scene, tm.texture, height ?? toy.height, modelH, m);
+    // one material each (same shader program), so each character's hair can sway on its own (0.10.0)
+    sway = newSway();
+    p = new Puppet(scene, tm.texture, height ?? toy.height, modelH, toonMaterial(tm.texture, FIELDER_TINT[key] ?? 0xffffff, sway));
+    if (!p.makeFlex()) sway = undefined;
   } else p = new Puppet(scene, null, height ?? toy.height, modelH, castMaterial());
   if (!p.ok) return null;
   const c = new CastPuppet(toy, p);
+  if (sway) { c.sway = sway; scene.traverse(o => { if ((o as THREE.SkinnedMesh).isSkinnedMesh && !c.mesh) c.mesh = o as THREE.SkinnedMesh; }); }
   if (tm) c.face = FaceKit.make(tk, p.bone('head'), Math.random());
-  if (!key.startsWith('fielder')) addOutline(p.group);   // outlines only on the people near the camera
+  if (!key.startsWith('fielder')) addOutline(p.group, sway);   // outlines only on the people near the camera
   return c;
 }
 
@@ -230,6 +267,10 @@ export class FielderView {
   modeT = 0;
   diveSide = 1;
   speed = 0;
+  /** Run/walk clip time from the ground covered, so the feet plant (0.10.0). */
+  stepPh = 0;
+  /** Strides: advance the clip by `d` metres at `cycle` metres per clip loop of `len` seconds. */
+  stride(d: number, cycle: number, len: number): number { this.stepPh += d / cycle * len; return this.stepPh; }
   constructor(readonly p: Person, readonly data: Fielder, readonly seed: number) {
     this.home.set(data.pos.x, 0, data.pos.z);
     this.pos.copy(this.home);
@@ -281,9 +322,18 @@ export class Cast {
     const u = assets.person('SLG_Umpire');
     if (u) { this.umpire = new Person(u, mat, 1); this.group.add(this.umpire.group); this.dress(assets, 'umpire', this.umpire); }
     const b = assets.person('SLG_Batter');
-    if (b) { this.nonStriker = new Person(b, mat, 1); this.group.add(this.nonStriker.group); this.dress(assets, 'batter', this.nonStriker, 1.72); }
+    if (b) {
+      this.nonStriker = new Person(b, mat, 1); this.group.add(this.nonStriker.group); this.dress(assets, 'batter', this.nonStriker, 1.72);
+      // 0.10.0: the non-striker carries a bat too (in the 3D character's right hand)
+      const bg = b.parts.get('bat')?.geo;
+      if (bg && this.puppets.some(c => c.toy === this.nonStriker)) { this.nsBat = new THREE.Mesh(bg, mat); this.nsBat.castShadow = true; this.group.add(this.nsBat); }
+    }
     this.reset();
   }
+
+  private nsBat: THREE.Mesh | null = null;
+  private readonly batDown = new THREE.Vector3(0, -1, 0);
+  private readonly batAt = new THREE.Vector3();
 
   /** The skinned characters, each copying its toy (empty when the models are missing). */
   readonly puppets: CastPuppet[] = [];
@@ -302,7 +352,23 @@ export class Cast {
     for (const p of this.puppets) p.toy.look = this.lookAt;
     const now = performance.now() / 1000;
     const gasp = now < this.gaspUntil;
-    for (const p of this.puppets) { p.sync(now, gasp); p.toy.clipName = ''; }
+    if (this.nsBat && this.nonStriker) {
+      const c = this.puppets.find(p => p.toy === this.nonStriker);
+      this.nsBat.visible = this.nonStriker.group.visible;
+      if (c && this.nsBat.visible) {
+        c.sync(now, gasp);
+        c.palmPoint(1, this.batAt);
+        const fb = c.puppet.bone('rFore'), hb = c.puppet.bone('rHand');
+        if (fb && hb) {
+          fb.getWorldPosition(cb); hb.getWorldPosition(cc);
+          // blade down and a little forward of the forearm, handle in the palm
+          cc.sub(cb).normalize().add(tv.set(0, -1.3, 0)).normalize();
+          this.nsBat.position.copy(this.batAt).sub(this.group.position);
+          this.nsBat.quaternion.setFromUnitVectors(this.batDown, cc);
+        }
+      }
+    }
+    for (const p of this.puppets) { if (p.toy === this.nonStriker && this.nsBat?.visible) { const t = p.toy; t.clipName = ''; t.clipLower = false; t.lean = 0; t.hop = 0; t.roll = 0; t.flick = 0; t.gaze = null; continue; } p.sync(now, gasp); const t = p.toy; t.clipName = ''; t.clipLower = false; t.lean = 0; t.hop = 0; t.roll = 0; t.flick = 0; t.gaze = null; }
   }
 
   private gaspUntil = 0;
@@ -354,20 +420,26 @@ export class Cast {
     return id ? this.bowlers.get(id) ?? null : null;
   }
 
-  /** Fielders between balls: walk back to their marks, crouch as the bowler comes in. */
-  updateFielders(t: number, dt: number, ballAt: THREE.Vector3 | null, crouch: boolean): void {
+  /** Fielders between balls: back to their marks (a jog from far, a walk from near), and as the bowler runs in they
+   *  walk in a couple of steps towards the batter (`walkIn` 0..1, 0.10.0 idea 7), crouching as the ball comes. */
+  updateFielders(t: number, dt: number, ballAt: THREE.Vector3 | null, crouch: boolean, walkIn = 0): void {
     for (const f of this.fielders) {
       f.modeT += dt;
       const p = f.p;
       if (f.mode === 'idle' || f.mode === 'ready') {
-        tv.subVectors(f.home, f.pos); tv.y = 0;
+        // the spot: home, or up to 2.2 m in towards the batter
+        cb.set(-f.home.x, 0, -f.home.z); const far = cb.length();
+        cb.multiplyScalar(far > 3 ? Math.min(2.2, far * 0.15) * walkIn / far : 0).add(f.home);
+        tv.subVectors(cb, f.pos); tv.y = 0;
         const d = tv.length();
         if (d > 0.05) {
-          const step = Math.min(d, dt * 7);
+          const walk = d < 3.2;
+          const step = Math.min(d, dt * (walk ? (walkIn > 0 ? 1.6 : 2.4) : 7));
           f.pos.addScaledVector(tv.normalize(), step);
-          faceDir(p.group, tv.x, tv.z);
-          p.run(t + f.seed, 0.6);
-          p.play('run', (t + f.seed) * 0.9);
+          if (walkIn > 0 && walk) faceDir(p.group, -f.pos.x * 0.6, -f.pos.z - 1); else faceDir(p.group, tv.x, tv.z);
+          p.run(t + f.seed, walk ? 0.3 : 0.6);
+          if (crouch && walkIn > 0.85) p.ready(t, f.seed);
+          else if (walk) p.play('walk', f.stride(step, 1.5, 2.33)); else p.play('run', f.stride(step, 3.0, 1.25));
         } else {
           faceDir(p.group, -f.pos.x * 0.6, -f.pos.z - 1);
           if (crouch) p.ready(t, f.seed);

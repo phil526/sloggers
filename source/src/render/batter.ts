@@ -5,6 +5,7 @@
 // the arms reach for them. Poses blend from one key to the next, so a swing can start from wherever the bat is.
 
 import * as THREE from 'three';
+import { motions } from './motions';
 import { addOutline } from './toon';
 import type { Assets } from './assets';
 import { Person, Puppet, type PuppetPose } from './people';
@@ -142,7 +143,7 @@ export class BatterRig {
   private queue: { key: Key; dur: number; curve: Curve; hold: number }[] = [];
   private holdUntil = 0;
   /** Running between the wickets (metres travelled, direction). */
-  run: { on: boolean; z: number; dir: number; t: number } = { on: false, z: 0, dir: -1, t: 0 };
+  run: { on: boolean; z: number; dir: number; t: number; left: number } = { on: false, z: 0, dir: -1, t: 0, left: 99 };
   look = new THREE.Vector3(0, 1.2, -18);
   bounce = 0;                                 // a little hop (celebrating)
   private time = 0;
@@ -313,11 +314,13 @@ export class BatterRig {
     }
   }
 
-  /** Running between the wickets, bat carried in the bottom hand. */
+  /** Running between the wickets, bat carried in the bottom hand; 0.10.0: legs on the real run clip, timed to the
+   *  ground covered, and over the last metre and a half a long lunge to slide the bat in over the line. */
   private poseRun(dt: number): void {
     const r = this.run;
     r.t += dt;
     const ph = r.t * 11;
+    const sl = Math.max(0, Math.min(1, 1 - r.left / 1.6)), slide = sl * sl * (3 - 2 * sl);
     this.group.position.set(BAT_SPOT.x - 0.2, 0, BAT_SPOT.z + r.z);
     this.group.rotation.set(0, r.dir < 0 ? 0 : Math.PI, 0);
     const p = this.puppet;
@@ -332,6 +335,16 @@ export class BatterRig {
     const handL = new THREE.Vector3(-0.3, hipH + 0.15, Math.cos(ph) * -0.25);
     // the bat: carried low and forward, ready to slide in
     const D = new THREE.Vector3(0.05, -0.35, -1).normalize();
+    if (slide > 0) {
+      // the slide: low and long, the bat arm stretched out ahead, the blade skimming the turf
+      hip.y = THREE.MathUtils.lerp(hip.y, hipH * 0.72, slide); hip.z -= 0.15 * slide;
+      torso.slerp(new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.85, 0, 0)), slide);
+      handR.lerp(new THREE.Vector3(0.22, hipH * 0.42, -0.95), slide);
+      handL.lerp(new THREE.Vector3(-0.35, hipH + 0.05, 0.15), slide);
+      D.lerp(new THREE.Vector3(0.05, -0.1, -1).normalize(), slide).normalize();      // the blade out along the turf
+      fl.lerp(new THREE.Vector3(-0.16, ank, -0.62), slide);
+      fr.lerp(new THREE.Vector3(0.16, ank + 0.06, 0.55), slide);
+    }
     this.placeBat(handR, D, new THREE.Vector3(1, 0, 0));
     if (p) {
       p.pose({
@@ -339,6 +352,12 @@ export class BatterRig {
         ankles: [fl, fr], knees: [fl.clone().add(new THREE.Vector3(0, 0.5, -1)), fr.clone().add(new THREE.Vector3(0, 0.5, -1))],
         hands: [handL, handR], elbows: [handL.clone().add(new THREE.Vector3(-0.3, 0, 0.5)), handR.clone().add(new THREE.Vector3(0.3, 0, 0.5))],
       });
+      const clip = motions?.clips.get('run');
+      if (clip && motions && slide < 1) {
+        // the stride from the distance run (17.7 m a length), 3.3 m a loop of the clip
+        const dist = r.dir < 0 ? -r.z : 17.7 + r.z;
+        p.motion(motions, [{ clip, t: dist / 3.3 * clip.len, w: 1 - slide, lower: true }]);
+      }
     } else if (this.toy) {
       this.toy.run(r.t, 1);
     }

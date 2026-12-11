@@ -37,8 +37,18 @@ export class Person {
    *  Read once a frame by Cast.sync, then cleared. The toy itself keeps its hand-made pose (the fallback). */
   clipName = '';
   clipT = 0;
+  /** Legs only (the arms keep the hand-made pose), for this frame's clip. */
+  clipLower = false;
+  /** Extra forward lean (radians) and hip lift (metres) on top of the clip, for this frame (0.10.0). */
+  lean = 0;
+  hop = 0;
+  /** A side-to-side roll of the upper body (Nana's waddle) and a twist of the right wrist (Tilly's flick). */
+  roll = 0;
+  flick = 0;
+  /** Where the 3D head looks this frame, over the clip (the bowler eyeing the batter); null = leave it. */
+  gaze: THREE.Vector3 | null = null;
   /** Play motion clip `name` this frame, `t` seconds in (call every frame it should show; it blends in and out). */
-  play(name: string, t: number): void { this.clipName = name; this.clipT = t; }
+  play(name: string, t: number, lower = false): void { this.clipName = name; this.clipT = t; this.clipLower = lower; }
 
   constructor(set: PartSet, mat: THREE.Material, scale = 1) {
     const P = set.parts;
@@ -240,6 +250,7 @@ export interface PuppetPose {
 }
 
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3(), v4 = new THREE.Vector3();
+const LOWER = new Set(['Hips', 'LeftUpLeg', 'LeftLeg', 'LeftFoot', 'LeftToeBase', 'RightUpLeg', 'RightLeg', 'RightFoot', 'RightToeBase']);
 const q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), q3 = new THREE.Quaternion();
 const qI = new THREE.Quaternion();
 const m1 = new THREE.Matrix4();
@@ -306,6 +317,7 @@ export class Puppet {
     this.hipHeight = (P('lThigh').y + P('rThigh').y) / 2;
     for (const k of Object.keys(this.idx)) this.restRot[k] = this.rot[this.idx[k]].clone();
     this.unweb(sk);
+    this.skinned = sk;
     // which way each palm faces at rest, in its hand bone's space. The Tripo characters stand with their arms down
     // and out and their palms towards their legs: square to the forearm, that is away from straight up (checked
     // by eye on Ravi: with "down" the palms came out facing forwards/out when his hands were up).
@@ -564,7 +576,7 @@ export class Puppet {
 
   /** Lay motion clips over the pose already set (pose() first): each layer slerps every bone it moves towards the
    *  clip by its weight, in order, so a clip can fade in over the hand-made pose or over the clip before it. */
-  motion(lib: MotionLib, layers: { clip: MotionClip; t: number; w: number }[]): void {
+  motion(lib: MotionLib, layers: { clip: MotionClip; t: number; w: number; lower?: boolean }[]): void {
     if (!this.ok || !layers.length) return;
     if (this.mo === undefined) this.mo = this.bindMotion(lib);
     const mo = this.mo; if (!mo) return;
@@ -573,6 +585,7 @@ export class Puppet {
       const w = Math.min(1, L.w);
       for (let b = 0; b < lib.bones.length; b++) {
         const ti = mo.map[b]; if (ti < 0) continue;
+        if (L.lower && !LOWER.has(lib.bones[b])) continue;      // legs only: the arms keep the hand-made pose
         sampleBone(lib, L.clip, L.t, b, q1);
         q1.multiply(mo.corr[b]).multiply(mo.restW[ti]).premultiply(this.prefixQ);   // the bone's new world turn
         const p = this.parent[ti];
@@ -586,6 +599,118 @@ export class Puppet {
     }
     this.fk();
   }
+
+  /** Turn joint `key` (and everything below it) by `angle` about `axis` (group space), on top of the pose. */
+  bend(key: string, axis: THREE.Vector3, angle: number): void {
+    if (!this.ok || this.idx[key] === undefined || Math.abs(angle) < 1e-5) return;
+    this.turn(key, q3.setFromAxisAngle(axis, angle).clone());
+  }
+
+  /** Lift or drop the hips (group space metres) on top of the pose (a hop over a clip's run). */
+  liftHips(dy: number): void {
+    if (!this.ok || Math.abs(dy) < 1e-5) return;
+    const hi = this.idx.hips, p = this.parent[hi];
+    v1.setFromMatrixPosition(this.mat[hi]); v1.y += dy;
+    m1.copy(p < 0 ? this.prefix : this.mat[p]).invert();
+    this.bones[hi].position.copy(v1.applyMatrix4(m1));
+    this.fk();
+  }
+
+  /** Turn the head (and half as much the neck) to look at `at` (group space), up to `max` radians, by weight `w`.
+   *  For after a motion clip, which sets the head itself. */
+  aimHead(at: THREE.Vector3, max = 1, w = 1): void {
+    if (!this.ok || w <= 0) return;
+    const hk = 'head';
+    if (!this.fwdHead) this.fwdHead = new THREE.Vector3(0, 0, -1).applyQuaternion(this.restRot[hk].clone().invert());
+    const cur = v2.copy(this.fwdHead).applyQuaternion(this.rot[this.idx[hk]]);
+    cur.y = 0; const want = v3.copy(at).sub(this.pos(hk, v1));
+    const wy = want.y; want.y = 0;
+    if (cur.lengthSq() < 1e-6 || want.lengthSq() < 1e-6) return;
+    cur.normalize(); want.normalize();
+    let yaw = Math.atan2(cur.x * want.z - cur.z * want.x, cur.dot(want)) * -1;
+    yaw = Math.max(-max, Math.min(max, yaw)) * w;
+    const pitch = Math.max(-0.4, Math.min(0.4, Math.atan2(wy, Math.hypot(at.x - v1.x, at.z - v1.z)))) * w * 0.5;
+    if (this.idx.neck !== undefined) this.turn('neck', q3.setFromAxisAngle(UP, yaw * 0.4).clone());
+    this.turn(hk, q3.setFromAxisAngle(UP, yaw * (this.idx.neck !== undefined ? 0.6 : 1)).clone());
+    const side = v4.crossVectors(UP, want).normalize();
+    if (side.lengthSq() > 0.5) this.turn(hk, q3.setFromAxisAngle(side, -pitch).clone());
+  }
+  private fwdHead: THREE.Vector3 | null = null;
+
+  // ---------------------------------------------------------------- smooth joins (0.10.0, animation idea 9)
+  // Inertialisation: when a bone jumps in one frame (a pose switched, a clip cut in), keep showing where it was and
+  // let that offset melt away over ~0.12 s, so nothing snaps. Smooth fast moves (the bowling arm) aren't jumps:
+  // a jump is a change much bigger than the frame before's.
+  private sm: { raw: THREE.Quaternion[]; d1: number[]; off: THREE.Quaternion[]; hip: THREE.Vector3; hipD: number; hipOff: THREE.Vector3; rawHip: THREE.Vector3 } | null = null;
+  smooth(dt: number): void {
+    if (!this.ok || dt <= 0) return;
+    const n = this.bones.length, hi = this.idx.hips;
+    if (!this.sm) {
+      this.sm = { raw: this.bones.map(b => b.quaternion.clone()), d1: new Array(n).fill(0), off: this.bones.map(() => new THREE.Quaternion()),
+        hip: new THREE.Vector3(), hipD: 0, hipOff: new THREE.Vector3(), rawHip: this.bones[hi].position.clone() };
+      return;
+    }
+    const S = this.sm, k = 1 - Math.exp(-dt / 0.09), th = 0.22;
+    for (let i = 0; i < n; i++) {
+      const b = this.bones[i], raw = S.raw[i];
+      const d = 2 * Math.acos(Math.min(1, Math.abs(raw.dot(b.quaternion))));
+      if (d > th && d > 3 * S.d1[i] + 0.05) {
+        // jumped: the offset that puts the bone back where it was shown last frame
+        q1.multiplyQuaternions(S.off[i], raw);                          // shown last frame
+        S.off[i].copy(q1).multiply(q2.copy(b.quaternion).invert());
+      }
+      S.d1[i] = d;
+      raw.copy(b.quaternion);
+      S.off[i].slerp(qI, k);
+      if (S.off[i].w < 0.99999) b.quaternion.premultiply(S.off[i]);
+    }
+    const hp = this.bones[hi].position;
+    const dh = hp.distanceTo(S.rawHip) / Math.max(0.3, this.hipHeight);
+    if (dh > 0.12 && dh > 3 * S.hipD + 0.02) S.hipOff.add(S.rawHip).sub(hp);
+    S.hipD = dh; S.rawHip.copy(hp);
+    S.hipOff.multiplyScalar(1 - k);
+    hp.add(S.hipOff);
+    this.fk();
+  }
+
+  // ---------------------------------------------------------------- hair and clothes (0.10.0, idea 10)
+  /** How much each vertex sways: x = hair, hat, bun (the outer top of the head), y = coat tails and hems (body
+   *  below the hips). Stored as the aFlex attribute; the toon shader moves it by the sway vectors. */
+  makeFlex(): boolean {
+    const sk = this.skinned; if (!sk || !this.ok) return false;
+    const g = sk.geometry;
+    if (g.getAttribute('aFlex')) return true;
+    const si = g.getAttribute('skinIndex'), sw = g.getAttribute('skinWeight'), pos = g.getAttribute('position');
+    if (!si || !sw || !pos) return false;
+    const bones = sk.skeleton.bones;
+    const id = (k: string) => (this.idx[k] === undefined ? -1 : bones.indexOf(this.bones[this.idx[k]]));
+    const head = id('head'), body = new Set([id('hips'), id('spine'), id('spine1'), id('spine2')].filter(i => i >= 0));
+    this.group.updateMatrixWorld(true);
+    sk.skeleton.update();
+    const H = this.pos('head', new THREE.Vector3()), hipY = this.hipHeight;
+    const n = pos.count, flex = new Float32Array(n * 2);
+    const wHead = new Float32Array(n), wBody = new Float32Array(n), P: THREE.Vector3[] = [];
+    let top = H.y + 0.01, rad = 0.01;
+    for (let v = 0; v < n; v++) {
+      let wh = 0, wb = 0;
+      for (let j = 0; j < 4; j++) { const b = si.getComponent(v, j), w = sw.getComponent(v, j); if (b === head) wh += w; else if (body.has(b)) wb += w; }
+      wHead[v] = wh; wBody[v] = wb;
+      const p = sk.getVertexPosition(v, new THREE.Vector3()); P.push(p);
+      if (wh > 0.9) { top = Math.max(top, p.y); rad = Math.max(rad, Math.hypot(p.x - H.x, p.z - H.z)); }
+    }
+    const ss = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    for (let v = 0; v < n; v++) {
+      const p = P[v];
+      if (wHead[v] > 0.5) {
+        const up = (p.y - H.y) / (top - H.y), out = Math.hypot(p.x - H.x, p.z - H.z) / rad;
+        flex[v * 2] = wHead[v] * ss(0.55, 1.0, Math.max(up, out * 0.9));
+      }
+      if (wBody[v] > 0.4 && p.y < hipY) flex[v * 2 + 1] = wBody[v] * ss(0, 0.28, (hipY - p.y) / hipY);
+    }
+    g.setAttribute('aFlex', new THREE.BufferAttribute(flex, 2));
+    return true;
+  }
+  private skinned: THREE.SkinnedMesh | null = null;
 
   /** The skeleton bone for a joint key ('head', 'lHand', ...), or null. */
   bone(key: string): THREE.Bone | null { return this.idx[key] === undefined ? null : this.bones[this.idx[key]]; }
