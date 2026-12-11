@@ -3,6 +3,7 @@
 // The batter can also wear the rigged 3D model (Puppet), which copies the toy's pose onto its skeleton.
 
 import * as THREE from 'three';
+import { toonMaterial } from './toon';
 import type { PartSet } from './assets';
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -224,6 +225,9 @@ export interface PuppetPose {
   knees: [THREE.Vector3, THREE.Vector3];
   hands: [THREE.Vector3, THREE.Vector3];
   elbows: [THREE.Vector3, THREE.Vector3];
+  /** Turn the palms in towards the chest (the cast), or to face these directions (group space). */
+  palmIn?: boolean;
+  palms?: [THREE.Vector3 | null, THREE.Vector3 | null];
 }
 
 const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3(), v4 = new THREE.Vector3();
@@ -244,6 +248,7 @@ export class Puppet {
   private prefix = new THREE.Matrix4(); private prefixQ = new THREE.Quaternion();
   private idx: Record<string, number> = {};
   private restRot: Record<string, THREE.Quaternion> = {};
+  private palm: Record<string, THREE.Vector3> = {};
 
   /** `scene`: the GLB scene, standing, facing +Z; it is turned to face -Z like the toys and scaled to `legLength`. */
   /** `modelHeight`: how tall the GLB is as made (the Meshy batter is 1.5 m); `material` replaces every material (the
@@ -258,7 +263,7 @@ export class Puppet {
       m.castShadow = true;
       m.frustumCulled = false;
       const old = m.material as THREE.MeshStandardMaterial;
-      m.material = material ?? new THREE.MeshLambertMaterial({ map: texture ?? old.map ?? null, color: 0xffffff });
+      m.material = material ?? toonMaterial(texture ?? old.map ?? null);
     });
     this.triangles = tris;
     const sk = skinned as THREE.SkinnedMesh | null;
@@ -291,6 +296,16 @@ export class Puppet {
     this.ankleHeight = (P('lFoot').y + P('rFoot').y) / 2;
     this.hipHeight = (P('lThigh').y + P('rThigh').y) / 2;
     for (const k of Object.keys(this.idx)) this.restRot[k] = this.rot[this.idx[k]].clone();
+    this.unweb(sk);
+    // which way each palm faces at rest, in its hand bone's space. The Tripo characters stand with their arms down
+    // and out and their palms towards their legs: square to the forearm, that is away from straight up (checked
+    // by eye on Ravi: with "down" the palms came out facing forwards/out when his hands were up).
+    for (const [fore, hand] of [['lFore', 'lHand'], ['rFore', 'rHand']]) {
+      const along = this.pos(hand, new THREE.Vector3()).sub(this.pos(fore, new THREE.Vector3())).normalize();
+      const palm = new THREE.Vector3(0, 1, 0).addScaledVector(along, -along.y).normalize();
+      if (palm.lengthSq() < 0.5) palm.set(0, 0, -1);
+      this.palm[hand] = palm.applyQuaternion(this.rot[this.idx[hand]].clone().invert());
+    }
     // rest joints (group space) for the toy-driven cast
     const hipC = P('lThigh').add(P('rThigh')).multiplyScalar(0.5);
     this.rest = {
@@ -394,7 +409,104 @@ export class Puppet {
       this.setRot(foot, q1);
       const upper = L ? 'lUpper' : 'rUpper', fore = L ? 'lFore' : 'rFore', hand = L ? 'lHand' : 'rHand';
       this.reach(upper, fore, hand, t.hands[s], t.elbows[s]);
+      if (t.palmIn || t.palms?.[s]) this.facePalm(fore, hand, t.palms?.[s]);
     }
+  }
+
+  /** Some Tripo characters were modelled with their arms resting against their sides (Nana), and the mesh joins
+   *  arm to body there: raise the arm and a sheet of skin stretches out of the side. Find those joining triangles
+   *  by trying the arms in a few big poses (up, out, forward, back, across) and cut any triangle that stretches to
+   *  several times its size in one of them. A real shoulder or elbow only stretches a little and stays. */
+  private seam = Number(new URLSearchParams(location.search).get('seam')) || 3.5; // ?seam= for testing
+  private unweb(sk: THREE.SkinnedMesh): void {
+    const g = sk.geometry;
+    if (g.userData.unwebbed || !g.index) return;
+    g.userData.unwebbed = true;
+    const pos = g.getAttribute('position') as THREE.BufferAttribute;
+    if (!pos || !sk.skeleton) return;
+    const n = pos.count, src = g.index.array;
+    // every position below comes out of the same skinning sum, so rest and test poses are in the same units
+    const skin = (out: Float32Array): void => {
+      this.group.updateMatrixWorld(true);
+      sk.skeleton.update();
+      for (let v = 0; v < n; v++) { sk.getVertexPosition(v, v4); out[v * 3] = v4.x; out[v * 3 + 1] = v4.y; out[v * 3 + 2] = v4.z; }
+    };
+    const rest = new Float32Array(n * 3);
+    skin(rest);
+    const restEdge = (a: number, b: number): number => Math.hypot(rest[a * 3] - rest[b * 3], rest[a * 3 + 1] - rest[b * 3 + 1], rest[a * 3 + 2] - rest[b * 3 + 2]);
+    const tris = src.length / 3, worst = new Float32Array(tris);
+    const lens: number[] = [];
+    for (let t = 0; t < src.length; t += 9) lens.push(restEdge(src[t], src[t + 1]));
+    lens.sort((x, y) => x - y);
+    const typical = lens[lens.length >> 1] || 0.01;
+    const saved = this.bones.map(b => b.quaternion.clone());
+    const posed = new Float32Array(n * 3), tmp = new THREE.Vector3();
+    const D = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).normalize();
+    const poses: [THREE.Vector3, THREE.Vector3][] = [
+      [D(0, 1, 0), D(0, 1, 0)], [D(1, 0, 0), D(1, 0, 0)], [D(0, 0, -1), D(0, 0, -1)], [D(0, 0, 1), D(0, -0.5, 1)],
+      [D(-0.6, 0.2, -1), D(-1, 0, -0.3)], [D(0.4, 1, 0.5), D(0, 1, 1)],
+    ];
+    for (const [up, fo] of poses) {
+      for (const side of [1, -1]) {
+        const k = side > 0 ? 'l' : 'r';
+        // mirror x for the right arm (the left arm is on +x in group space for these models, and the test is symmetric)
+        const s = Math.sign(this.pos(k + 'Upper', v1).x - this.pos(k === 'l' ? 'rUpper' : 'lUpper', v2).x) || side;
+        this.point(k + 'Upper', k + 'Fore', tmp.set(up.x * s, up.y, up.z));
+        this.point(k + 'Fore', k + 'Hand', tmp.set(fo.x * s, fo.y, fo.z));
+      }
+      skin(posed);
+      const edge = (a: number, b: number): number => Math.hypot(posed[a * 3] - posed[b * 3], posed[a * 3 + 1] - posed[b * 3 + 1], posed[a * 3 + 2] - posed[b * 3 + 2]);
+      for (let t = 0, i = 0; t < src.length; t += 3, i++) {
+        const a = src[t], b = src[t + 1], c = src[t + 2];
+        for (const [x, y] of [[a, b], [b, c], [c, a]]) {
+          const e = edge(x, y);
+          if (e < typical * 2.5) continue;
+          const r = e / Math.max(restEdge(x, y), typical * 0.25);
+          if (r > worst[i]) worst[i] = r;
+        }
+      }
+      this.bones.forEach((b, i) => b.quaternion.copy(saved[i]));
+      this.fk();
+    }
+    this.group.updateMatrixWorld(true);
+    sk.skeleton.update();
+    const keep: number[] = [];
+    let cut = 0;
+    for (let t = 0, i = 0; t < src.length; t += 3, i++) {
+      if (worst[i] > this.seam) { cut++; continue; }
+      keep.push(src[t], src[t + 1], src[t + 2]);
+    }
+    if (cut) {
+      g.setIndex(keep);
+      // through a cut you would see the dark outline shell; show the inside of the clothes instead
+      for (const m of Array.isArray(sk.material) ? sk.material : [sk.material]) { m.side = THREE.DoubleSide; m.needsUpdate = true; }
+    }
+    if (cut) console.info('unweb: cut', cut, 'of', tris, 'triangles');
+  }
+
+  /** Turn the forearm and hand about the forearm so the palm faces `want` (group space), or, by default, in
+   *  towards the chest: palms in over the head, facing the thighs by the sides, facing each other in front. */
+  private facePalm(fore: string, hand: string, want?: THREE.Vector3 | null): void {
+    const pl = this.palm[hand]; if (!pl) return;
+    const h = this.pos(hand, new THREE.Vector3()), f = this.pos(fore, new THREE.Vector3());
+    const axis = h.clone().sub(f).normalize();
+    const cur = pl.clone().applyQuaternion(this.rot[this.idx[hand]]);
+    let target: THREE.Vector3;
+    if (want) target = want.clone();
+    else {
+      const chest = this.pos('lUpper', new THREE.Vector3()).add(this.pos('rUpper', v2)).multiplyScalar(0.5);
+      chest.y -= 0.12 * (this.rest.armLen / 0.55);
+      target = chest.sub(h);
+    }
+    cur.addScaledVector(axis, -cur.dot(axis)); target.addScaledVector(axis, -target.dot(axis));
+    if (cur.lengthSq() < 1e-6 || target.lengthSq() < 1e-6) return;
+    cur.normalize(); target.normalize();
+    let ang = Math.acos(Math.max(-1, Math.min(1, cur.dot(target))));
+    if (v3.crossVectors(cur, target).dot(axis) < 0) ang = -ang;
+    ang = Math.max(-2.2, Math.min(2.2, ang));
+    // share the twist between the forearm and the wrist so neither twists like a sweet wrapper
+    this.turn(fore, q1.setFromAxisAngle(axis, ang * 0.5).clone());
+    this.turn(hand, q1.setFromAxisAngle(axis, ang * 0.5).clone());
   }
 
   /** The skeleton bone for a joint key ('head', 'lHand', ...), or null. */

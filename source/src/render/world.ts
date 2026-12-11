@@ -7,6 +7,8 @@ import type { Assets } from './assets';
 import { Person, partMaterial } from './people';
 import { BOUNDARY_R, FIELD_CENTRE } from '../sim/physics';
 import { Scenery, type GroundId } from './scenery';
+import { Weather, umbrella, type WeatherKind } from './weather';
+import { BigScreen } from './bigscreen';
 
 export interface Target {
   id: 'pavilion' | 'scoreboard' | 'car' | 'marquee' | 'blimp' | 'sightscreen' | 'icevan';
@@ -39,7 +41,9 @@ export class World {
   readonly scene = new THREE.Scene();
   readonly sun = new THREE.DirectionalLight(0xfff1d6, 2.6);
   readonly targets: Target[] = [];
-  readonly crowd: { p: Person; seed: number; base: THREE.Vector3; angle: number; flag: THREE.Object3D | null; catchT: number }[] = [];
+  readonly crowd: { p: Person; seed: number; base: THREE.Vector3; angle: number; flag: THREE.Object3D | null; catchT: number; duckT: number; brolly: THREE.Object3D | null }[] = [];
+  readonly weather: Weather;
+  bigScreen!: BigScreen;
   readonly hemi = new THREE.HemisphereLight(0xcfe8ff, 0x5a7a3a, 1.25);
   readonly grassMats: THREE.Material[] = [];
   scenery!: Scenery;
@@ -91,7 +95,9 @@ export class World {
     s.add(this.bounceMark);
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.36, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false }));
     s.add(this.ring);
+    this.weather = new Weather(s);
     this.scenery = new Scenery({ scene: s, sun: this.sun, hemi: this.hemi, mat: this.mat, grassMats: this.grassMats }, assets);
+    this.bigScreen = new BigScreen(this.scenery.groups.stadium);
     for (const t of this.treeList) this.scenery.addTree(t.m, t.s);
     for (const o of this.farThings) { o.removeFromParent(); this.scenery.countryside.add(o); }
     const van = this.scenery.iceVan;
@@ -343,7 +349,22 @@ export class World {
   }
 
   /** Writes the score on the scoreboard; changed numbers flip over like split-flap cards. */
+  private welcomeOn = false;
+  /** The main menu: the scoreboard says hello instead of the score. */
+  welcome(): void {
+    this.welcomeOn = true;
+    const g = this.scoreCanvas.getContext('2d')!;
+    g.fillStyle = '#1b2026'; g.fillRect(0, 0, 512, 208);
+    g.textAlign = 'center';
+    g.font = '900 78px "Segoe UI", system-ui, sans-serif'; g.fillStyle = '#ffc526';
+    g.fillText('WELCOME', 256, 104);
+    g.font = '700 26px "Segoe UI", system-ui, sans-serif'; g.fillStyle = '#9fd0ff';
+    g.fillText('DUNMORE C.C. · SLOGGERS DAY', 256, 160);
+    this.scoreTex.needsUpdate = true;
+  }
+
   score(runs: number, wkts: number, target: number, ballsLeft: number, scramble = 0): void {
+    this.welcomeOn = false;
     const vals = [runs, wkts, Math.max(0, target - runs)];
     vals.forEach((v, i) => { if (this.shown[i] !== v) { this.flipFrom[i] = this.shown[i] < 0 ? v : this.shown[i]; this.shown[i] = v; this.flipT[i] = this.shown[i] === this.flipFrom[i] ? 1 : 0; } });
     this.last = [runs, wkts, target, ballsLeft];
@@ -351,6 +372,7 @@ export class World {
   }
 
   private drawScore(scramble: number): void {
+    if (this.welcomeOn) return;
     const [runs, wkts, target, ballsLeft] = this.last;
     const g = this.scoreCanvas.getContext('2d')!;
     g.fillStyle = '#1b2026'; g.fillRect(0, 0, 512, 208);
@@ -410,7 +432,9 @@ export class World {
             flag.position.copy(p.armRest[1]).multiplyScalar(p.armLen);
             p.arms[1].add(flag);
           }
-          this.crowd.push({ p, seed: n * 1.7, base: p.group.position.clone(), angle: a + k * 2.6, flag, catchT: -1 });
+          let brolly: THREE.Object3D | null = null;
+          if (n % 3 !== 0) { brolly = umbrella(n); brolly.position.set(0.08, 0.42, 0); brolly.rotation.z = ((n * 37) % 10 / 10 - 0.5) * 0.4; p.group.add(brolly); }
+          this.crowd.push({ p, seed: n * 1.7, base: p.group.position.clone(), angle: a + k * 2.6, flag, catchT: -1, duckT: -1, brolly });
           n++;
         }
       }
@@ -433,8 +457,22 @@ export class World {
     return true;
   }
 
-  update(t: number, dt: number): void {
+  /** A big hit coming down into the crowd: everyone near where it lands ducks, hands over heads. */
+  crowdDuck(p: THREE.Vector3, t: number): void {
+    for (const c of this.crowd) if ((c.base.x - p.x) ** 2 + (c.base.z - p.z) ** 2 < 100 && c.catchT < 0) c.duckT = t;
+  }
+
+  /** Sunshine, a drizzle (umbrellas up) or a rainbow after a shower. */
+  setWeather(kind: WeatherKind): void {
+    this.weather.set(kind);
+    this.scenery.wet = this.weather.wet;
+    this.scenery.refresh();
+    for (const c of this.crowd) if (c.brolly) c.brolly.visible = kind === 'drizzle';
+  }
+
+  update(t: number, dt: number, camera?: THREE.Camera): void {
     this.scenery.update(t, dt);
+    if (camera) this.weather.update(t, dt, camera);
     this.flipScore(dt);
     const mood = t < this.crowdUntil ? this.crowdMood : 0;
     const waveAt = this.waveT >= 0 ? ((t - this.waveT) * 110) % 720 - 180 : 1e9;      // degrees round the ground
@@ -447,6 +485,14 @@ export class World {
         c.p.group.position.y = c.base.y + 0.25 + Math.abs(Math.sin((t - c.catchT) * 8)) * 0.15;
         continue;
       }
+      if (c.duckT >= 0 && t - c.duckT < 1.6) {
+        // duck! hands over heads, heads down
+        const k = Math.min(1, (t - c.duckT) * 6) * Math.min(1, (1.6 - (t - c.duckT)) * 3);
+        c.p.sit(); c.p.body.rotation.x = 0.55 * k;
+        c.p.pointArm(0, new THREE.Vector3(0.25, 0.9, -0.4)); c.p.pointArm(1, new THREE.Vector3(-0.25, 0.9, -0.4));
+        c.p.group.position.y = c.base.y;
+        continue;
+      } else if (c.duckT >= 0) c.duckT = -1;
       let da = Math.abs(((c.angle - waveAt) % 360 + 540) % 360 - 180);
       if (this.waveT >= 0 && da < 14) {
         const k = 1 - da / 14;

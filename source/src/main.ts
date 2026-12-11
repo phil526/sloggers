@@ -12,7 +12,7 @@ import { Game } from './game';
 import { UI } from './ui';
 import { DOWNSWING } from './sim/physics';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const q = new URLSearchParams(location.search);
 
 async function boot(): Promise<void> {
@@ -68,6 +68,7 @@ async function boot(): Promise<void> {
 
   let botPlan: { off: number; shot: 'swing' | 'slog'; aim: number; vert: number; step: number } | null = null;
   let last = performance.now();
+  const faceAt = new THREE.Vector3();
   const frame = (now: number) => {
     const dt = fixed || (now - last) / 1000; last = now;
     if (bot && game.phase === 'ball' && !game.swing && game.f) {
@@ -83,6 +84,8 @@ async function boot(): Promise<void> {
     game.update(dt);
     game.cast.sync();
     fx.update(dt, camera);
+    const head = game.rig.puppet?.bone('head');
+    if (head) world.bigScreen.update(renderer, world.scene, head.getWorldPosition(faceAt));
     renderer.render(world.scene, camera);
     requestAnimationFrame(frame);
   };

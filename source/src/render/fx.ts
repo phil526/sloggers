@@ -19,9 +19,13 @@ const STAR = tex((g, s) => {
 });
 const PUFF = tex((g, s) => { const gr = g.createRadialGradient(s / 2, s / 2, 1, s / 2, s / 2, s / 2); gr.addColorStop(0, 'rgba(255,255,255,0.9)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, s, s); });
 const SHARD = tex((g, s) => { g.fillStyle = 'rgba(210,240,255,0.95)'; g.beginPath(); g.moveTo(s * 0.5, 2); g.lineTo(s - 6, s * 0.7); g.lineTo(8, s - 4); g.closePath(); g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke(); });
+const RING = tex((g, s) => { g.strokeStyle = '#ffd25a'; g.lineWidth = s * 0.07; g.beginPath(); g.arc(s / 2, s / 2, s * 0.4, 0, Math.PI * 2); g.stroke(); g.strokeStyle = 'rgba(255,246,200,0.8)'; g.lineWidth = s * 0.025; g.stroke(); }, 128);
 const SQUARE = tex((g, s) => { g.fillStyle = '#fff'; g.fillRect(s * 0.2, s * 0.3, s * 0.6, s * 0.4); });
 
-type Kind = 'star' | 'flame' | 'dust' | 'shard' | 'confetti' | 'smoke' | 'chip';
+type Kind = 'star' | 'flame' | 'dust' | 'shard' | 'confetti' | 'smoke' | 'chip' | 'ring';
+/** How the ball's trail looks after a hit (0.7.0): a cream wisp off an edge, gold off a good hit, bright gold
+ *  with sparkles off a perfect one, a long fiery comet off a SUPER shot. Never white speed lines. */
+export type TrailKind = 'edge' | 'good' | 'perfect' | 'super' | 'plain';
 
 interface P { sp: THREE.Sprite; vel: THREE.Vector3; life: number; age: number; size: number; grow: number; spin: number; grav: number; kind: Kind }
 
@@ -33,12 +37,18 @@ export class FX {
   private trailPts: THREE.Vector3[] = [];
   trailLen = 10;
   trailColour = new THREE.Color(0xffa826);   // warm gold, never white speed lines
+  private trailTail = new THREE.Color(0xffa826);
+  private trailW = 0.085;
+  private trailMax = 1.8;
+  private trailA = 0.55;
+  private sparkle = 0;
+  private sparkleT = 0;
 
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
     const m = (map: THREE.Texture, additive = false, color = 0xffffff) => new THREE.SpriteMaterial({ map, color, transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending });
     this.mats = {
-      star: m(STAR), flame: m(PUFF, false, 0xff7a1a), dust: m(PUFF, false, 0xd8c08a), shard: m(SHARD), confetti: m(SQUARE), smoke: m(PUFF, false, 0x777777), chip: m(SQUARE, false, 0xf2e6c8),
+      ring: m(RING, true), star: m(STAR), flame: m(PUFF, false, 0xff7a1a), dust: m(PUFF, false, 0xd8c08a), shard: m(SHARD), confetti: m(SQUARE), smoke: m(PUFF, false, 0x777777), chip: m(SQUARE, false, 0xf2e6c8),
     };
     for (let i = 0; i < 360; i++) {
       const sp = new THREE.Sprite(this.mats.star); sp.visible = false; this.group.add(sp);
@@ -119,13 +129,41 @@ export class FX {
     for (let i = 0; i < n; i++) this.spawn('confetti', at.clone().add(new THREE.Vector3((Math.random() - 0.5) * 8, Math.random() * 3, (Math.random() - 0.5) * 4)), new THREE.Vector3((Math.random() - 0.5) * 6, 4 + Math.random() * 6, (Math.random() - 0.5) * 6), 2.6, 0.12 + Math.random() * 0.06, 4, 0, cols[i % cols.length]);
   }
 
+  /** Pick the trail's look for the coming flight. */
+  setTrail(k: TrailKind): void {
+    const L: Record<TrailKind, [number, number, number, number, number, number, number]> = {
+      // head colour, tail colour, width, max length (m), alpha, points kept, sparkles per second
+      plain: [0xffa826, 0xffa826, 0.085, 1.8, 0.55, 10, 0],
+      edge: [0xf3e2b0, 0xd9c48a, 0.05, 1.2, 0.4, 8, 0],
+      good: [0xffc526, 0xff9a1a, 0.09, 2.2, 0.6, 12, 0],
+      perfect: [0xffe27a, 0xffa020, 0.12, 3.0, 0.75, 16, 26],
+      super: [0xffd040, 0xff3a10, 0.17, 4.6, 0.85, 24, 40],
+    };
+    const v = L[k];
+    this.trailColour.set(v[0]); this.trailTail.set(v[1]); this.trailW = v[2]; this.trailMax = v[3]; this.trailA = v[4]; this.trailLen = v[5]; this.sparkle = v[6];
+  }
+
+  /** Where bat meets ball: a cream puff off the blade, a gold ring that opens out on a good or perfect hit. */
+  impact(at: THREE.Vector3, grade: 'perfect' | 'good' | 'edge', superShot = false): void {
+    const big = superShot ? 1.5 : grade === 'perfect' ? 1.2 : grade === 'good' ? 0.8 : 0.45;
+    for (let i = 0; i < Math.round(5 * big); i++) this.spawn('dust', at.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.1, 0)), new THREE.Vector3((Math.random() - 0.5) * 1.4, (Math.random() - 0.2) * 1.2, (Math.random() - 0.5) * 1.4), 0.45, 0.12 * big, 0, 2.2, 0xfff2d0);
+    if (grade !== 'edge') {
+      this.spawn('ring', at, new THREE.Vector3(), 0.26, 0.14, 0, 2.6 * big, superShot ? 0xff7a1a : 0xffd25a);
+      if (grade === 'perfect' || superShot) this.spawn('ring', at, new THREE.Vector3(), 0.36, 0.1, 0, 4.5 * big, 0xffe8a0);
+    }
+  }
+
   /** Feed the ball's position every frame while it should leave a trail; `null` lets the trail shrink away. */
   feedTrail(p: THREE.Vector3 | null): void {
     if (p) this.trailPts.unshift(p.clone()); else this.trailPts.pop();
+    if (p && this.sparkle > 0 && (this.sparkleT -= 1 / 60) < 0) {
+      this.sparkleT = 1 / this.sparkle;
+      this.spawn('star', p.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2, (Math.random() - 0.5) * 0.2)), new THREE.Vector3((Math.random() - 0.5) * 0.6, -0.3, (Math.random() - 0.5) * 0.6), 0.5, 0.07 + Math.random() * 0.04, 1.5);
+    }
     if (this.trailPts.length > this.trailLen) this.trailPts.length = this.trailLen;
     // a short comet tail, never a long streak: cut it at about 2.5 m
     let len = 0;
-    for (let i = 1; i < this.trailPts.length; i++) { len += this.trailPts[i].distanceTo(this.trailPts[i - 1]); if (len > 1.8) { this.trailPts.length = i + 1; break; } }
+    for (let i = 1; i < this.trailPts.length; i++) { len += this.trailPts[i].distanceTo(this.trailPts[i - 1]); if (len > this.trailMax) { this.trailPts.length = i + 1; break; } }
   }
 
   clearTrail(): void { this.trailPts.length = 0; }
@@ -148,18 +186,19 @@ export class FX {
     const colr = this.trail.geometry.getAttribute('color') as THREE.BufferAttribute;
     const pts = this.trailPts, n = pts.length;
     const camPos = (camera as THREE.PerspectiveCamera).position;
-    const side = new THREE.Vector3(), dir = new THREE.Vector3(), view = new THREE.Vector3();
+    const side = new THREE.Vector3(), dir = new THREE.Vector3(), view = new THREE.Vector3(), col = new THREE.Color();
     for (let i = 0; i < 24; i++) {
       const p = pts[Math.min(i, Math.max(0, n - 1))] ?? new THREE.Vector3(0, -50, 0);
       const q = pts[Math.min(i + 1, Math.max(0, n - 1))] ?? p;
       dir.subVectors(p, q); view.subVectors(camPos, p);
-      side.crossVectors(dir, view).normalize().multiplyScalar(0.085 * (1 - i / Math.max(n, 1)));
+      side.crossVectors(dir, view).normalize().multiplyScalar(this.trailW * (1 - i / Math.max(n, 1)));
       if (!isFinite(side.x)) side.set(0, 0, 0);
       pos.setXYZ(i * 2, p.x + side.x, p.y + side.y, p.z + side.z);
       pos.setXYZ(i * 2 + 1, p.x - side.x, p.y - side.y, p.z - side.z);
-      const a = n > 1 && i < n ? 0.55 * (1 - i / n) : 0;
-      colr.setXYZW(i * 2, this.trailColour.r, this.trailColour.g, this.trailColour.b, a);
-      colr.setXYZW(i * 2 + 1, this.trailColour.r, this.trailColour.g, this.trailColour.b, a);
+      const a = n > 1 && i < n ? this.trailA * (1 - i / n) : 0;
+      col.copy(this.trailColour).lerp(this.trailTail, n > 1 ? i / n : 0);
+      colr.setXYZW(i * 2, col.r, col.g, col.b, a);
+      colr.setXYZW(i * 2 + 1, col.r, col.g, col.b, a);
     }
     pos.needsUpdate = true; colr.needsUpdate = true;
   }

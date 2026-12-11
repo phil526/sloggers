@@ -3,7 +3,8 @@
 
 import './ui.css';
 import type { Game, MatchStats, UIHooks } from './game';
-import { COMBO_MAX } from './game';
+import { COMBO_MAX, GROUND_OF } from './game';
+import { GROUND_NAME } from './render/scenery';
 import { BOWLERS, type BowlerDef } from './sim/physics';
 import { BATS, KITS, LIFE_PRICE, MISSIONS } from './meta';
 import { IS_XBOX, type Input, type PadNav } from './input';
@@ -30,6 +31,7 @@ export class UI implements UIHooks {
   private hudEl = h('div', 'hud');
   private touchEl = h('div', 'touch');
   private stampEl = h('div', 'stamp');
+  private glintEl = h('div', 'glint');
   private timingEl = h('div', 'timing');
   private callEl = h('div', 'callout');
   private bonusEl = h('div', 'bonus');
@@ -48,7 +50,7 @@ export class UI implements UIHooks {
     try { Object.assign(this.settings, JSON.parse(localStorage.getItem('sloggers.settings') || '{}')); } catch { /* fresh */ }
     parent.appendChild(this.root);
     if (IS_XBOX || /[?&]tv\b/.test(location.search)) document.documentElement.classList.add('tv');
-    this.root.append(this.hudEl, this.dramaEl, this.touchEl, this.stampEl, this.timingEl, this.callEl, this.bonusEl, this.introEl, this.hintEl, this.shotEl, this.runEl, this.missionEl);
+    this.root.append(this.glintEl, this.hudEl, this.dramaEl, this.touchEl, this.stampEl, this.timingEl, this.callEl, this.bonusEl, this.introEl, this.hintEl, this.shotEl, this.runEl, this.missionEl);
     input.onNav = d => this.nav(d);
     input.onPause = () => this.pauseKey();
     input.onDevice = () => this.refreshHints();
@@ -91,14 +93,14 @@ export class UI implements UIHooks {
     if (s === 'none') { this.refreshHints(); return; }
     const el = h('div', 'screen ' + s);
     if (s === 'title') {
-      el.append(h('div', 'logo', `<div class="logo-main">SLOGGERS</div><div class="logo-sub">ARCADE CRICKET · SMASH IT OUT OF THE GROUND</div>`));
+      el.append(h('div', 'logo', `<div class="logo-art" role="img" aria-label="SLOGGERS"></div><div class="logo-sub">ARCADE CRICKET · SMASH IT OUT OF THE GROUND</div>`));
       const menu = h('div', 'menu');
       menu.append(this.btn('PLAY', () => this.show('pick'), 'primary'), this.btn('SHOP', () => this.show('shop')), this.btn('HOW TO PLAY', () => this.show('howto')), this.btn('SETTINGS', () => { this.back = 'title'; this.show('settings'); }));
       if (ARCADE) menu.append(this.btn('BACK TO ARCADE', goToArcade, 'danger'));
       el.append(menu);
       el.append(h('div', 'coins-line', `<span class="coin"></span> ${game.coinsTotal} COINS`));
       if (IS_XBOX) el.append(h('div', 'note', 'HOLD THE MENU BUTTON, THEN CHOOSE "USE GAME CONTROLS" IF THE CONTROLLER MOVES A POINTER.<br>HOLD THE VIEW BUTTON FOR FULL SCREEN.'));
-      el.append(h('div', 'note small', 'Prototype 0.6 · working title'));
+      el.append(h('div', 'note small', 'Prototype 0.7 · working title'));
     } else if (s === 'pick') {
       el.append(h('h2', '', 'PICK YOUR BOWLER'));
       const beaten = game.beaten();
@@ -106,13 +108,14 @@ export class UI implements UIHooks {
       for (const b of BOWLERS) {
         const st = game.save.stars[b.id] ?? [];
         const stars = [0, 1, 2].map(i => `<i class="${st[i] ? 'on' : ''}">★</i>`).join('');
-        const c = h('button', 'card' + (b.boss ? ' boss' : ''), `
-          <div class="card-face ${b.id}"></div>
-          <div class="card-name">${b.name}${beaten.includes(b.id) ? ' <span class="tick">✔</span>' : ''}</div>
+        const pic = game.portrait(b.id);
+        const kind = b.boss ? 'TRICKS' : b.title.split(' ')[0].toUpperCase();
+        const c = h('button', 'card tcard ' + b.id + (b.boss ? ' boss' : ''), `
+          <div class="tc-top"><span class="tc-name">${b.name}${beaten.includes(b.id) ? ' <span class="tick">✔</span>' : ''}</span><span class="tc-kind">${kind}</span></div>
+          <div class="tc-pic card-face ${b.id}"${pic ? ` style="background-image:url(${pic})"` : ''}>${b.boss ? '<div class="tc-stamp">BOSS</div>' : ''}<div class="tc-ground">${GROUND_NAME[GROUND_OF[b.id]]}</div></div>
           <div class="card-stars">${stars}</div>
-          <div class="card-title">${b.title}${b.boss ? ' · <b>BOSS</b>' : ''}</div>
           <div class="card-trick">${b.trick}</div>
-          <div class="card-chase">CHASE <b>${b.target}</b> OFF <b>${b.balls}</b> BALLS · ${b.wickets} WICKETS</div>`);
+          <div class="card-chase">CHASE <b>${b.target}</b> OFF <b>${b.balls}</b> BALLS · ${b.wickets} WICKETS</div><i class="tc-shine"></i>`);
         c.addEventListener('click', () => { this.audio.unlock(); this.audio.play('chime', 1); this.begin(b.id); });
         row.append(c);
       }
@@ -336,6 +339,17 @@ export class UI implements UIHooks {
     const how = this.input.padActive ? 'Ⓐ' : this.touchUsed() ? 'TAP SWING' : 'SPACE';
     this.runEl.innerHTML = next === 1 ? `${how}: RUN!` : `${how}: GO FOR ${next}?`;
   }
+
+  /** A warm golden flash over the screen on a perfect hit (fiery orange on a SUPER shot); never white. */
+  glint(superShot = false): void {
+    const el = this.glintEl;
+    el.className = 'glint' + (superShot ? ' super' : '');
+    void el.offsetWidth;
+    el.classList.add('show');
+  }
+
+  /** Replays get the tilt-shift blur bands like the menus. */
+  replay(on: boolean): void { this.root.classList.toggle('replaying', on); }
 
   sixcam(on: boolean): void {
     this.root.classList.toggle('sixcam', on);

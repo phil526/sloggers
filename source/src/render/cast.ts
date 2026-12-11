@@ -9,6 +9,7 @@ import type { Assets } from './assets';
 import { Person, Puppet, type PuppetPose } from './people';
 import { personaIdle } from './idles';
 import { FaceKit, type Mood } from './faces';
+import { toonMaterial, addOutline } from './toon';
 import { type Fielder, fieldPositions, type BowlerDef } from '../sim/physics';
 
 const tv = new THREE.Vector3();
@@ -26,6 +27,7 @@ export class CastPuppet {
     hip: new THREE.Vector3(), torso: new THREE.Quaternion(), head: new THREE.Quaternion(),
     ankles: [new THREE.Vector3(), new THREE.Vector3()], knees: [new THREE.Vector3(), new THREE.Vector3()],
     hands: [new THREE.Vector3(), new THREE.Vector3()], elbows: [new THREE.Vector3(), new THREE.Vector3()],
+    palmIn: true, palms: [null, null],
   };
   private readonly legS: number;
   private readonly armS: number;
@@ -43,6 +45,16 @@ export class CastPuppet {
     this.armS = r.armLen / Math.max(0.2, toy.armLen);
     this.thigh = [0, 1].map(i => puppet.joint(i ? 'rThigh' : 'lThigh').sub(r.hip));
     this.shoulder = r.shoulders.map(v => v.clone().sub(r.hip));
+  }
+
+  /** Where a ball held in hand `i` (0 left, 1 right) sits, in world space: in the palm, just past the wrist. */
+  palmPoint(i: number, out: THREE.Vector3): THREE.Vector3 | null {
+    const hb = this.puppet.bone(i ? 'rHand' : 'lHand'), fb = this.puppet.bone(i ? 'rFore' : 'lFore');
+    if (!hb || !fb) return null;
+    this.puppet.group.updateMatrixWorld(true);
+    hb.getWorldPosition(out); fb.getWorldPosition(ca);
+    const len = out.distanceTo(ca);
+    return out.addScaledVector(ca.sub(out).normalize(), -len * 0.3);
   }
 
   /** Build the puppet's pose from the toy's parts, in the group's space (both share it). */
@@ -89,7 +101,7 @@ export class CastPuppet {
 }
 
 /** Lambert materials for the Tripo cast, one per model and tint (the nine fielders share one model, gently tinted). */
-const tripoMats = new Map<string, THREE.MeshLambertMaterial>();
+const tripoMats = new Map<string, THREE.Material>();
 const FIELDER_TINT: Record<string, number> = { fielder: 0xffffff, fielder_b: 0xfff4ea, fielder_c: 0xf1f3ff };
 
 /** A skinned cast member for `toy` from the model `key`, sized to the toy, or null without the model. */
@@ -107,12 +119,13 @@ function dress(assets: Assets, key: string, toy: Person, height?: number): CastP
   else if (tm) {
     const mk = key + ':' + tk;
     let m = tripoMats.get(mk);
-    if (!m) { m = new THREE.MeshLambertMaterial({ map: tm.texture, color: FIELDER_TINT[key] ?? 0xffffff }); tripoMats.set(mk, m); }
+    if (!m) { m = toonMaterial(tm.texture, FIELDER_TINT[key] ?? 0xffffff); tripoMats.set(mk, m); }
     p = new Puppet(scene, tm.texture, height ?? toy.height, modelH, m);
   } else p = new Puppet(scene, null, height ?? toy.height, modelH, castMaterial());
   if (!p.ok) return null;
   const c = new CastPuppet(toy, p);
   if (tm) c.face = FaceKit.make(tk, p.bone('head'), Math.random());
+  if (!key.startsWith('fielder')) addOutline(p.group);   // outlines only on the people near the camera
   return c;
 }
 
@@ -229,6 +242,31 @@ export class Cast {
     if (this.keeper) { this.keeper.group.position.copy(this.keeperHome); this.keeper.group.rotation.y = 0; }
     if (this.umpire) { this.umpire.group.position.copy(this.umpireHome); faceDir(this.umpire.group, 0, 1); }
     if (this.nonStriker) { this.nonStriker.group.position.copy(this.nonStrikerHome); faceDir(this.nonStriker.group, 0, 1); }
+  }
+
+  /** The ball in a cast member's hand: the skinned character's palm (the toy's hand is only a guide). */
+  palmOf(toy: Person, i: number, out: THREE.Vector3): THREE.Vector3 | null {
+    const c = this.puppets.find(p => p.toy === toy);
+    if (!c) return null;
+    const f = toy.face;
+    c.sync(0);
+    toy.face = f;
+    return c.palmPoint(i, out);
+  }
+
+  /** The main menu's stage (0.7.0): the three bowlers and the hero (as the non-striker) in a row on the square,
+   *  idling in the golden light while the camera drifts round them. */
+  static readonly STAGE = new THREE.Vector3(0, 0, -11);
+  menuStage(t: number): void {
+    const row: [Person | null | undefined, string][] = [[this.bowlers.get('ravi'), 'ravi'], [this.nonStriker, 'batter'], [this.bowlers.get('tilly'), 'tilly'], [this.bowlers.get('nana'), 'nana']];
+    row.forEach(([p, who], i) => {
+      if (!p) return;
+      p.group.visible = true;
+      p.group.position.set(Cast.STAGE.x + (i - 1.5) * 1.15, 0, Cast.STAGE.z + (i === 1 || i === 2 ? 0.35 : 0));
+      faceDir(p.group, 0, 1);
+      p.group.rotation.y += (i - 1.5) * -0.12;
+      personaIdle(p, who as 'ravi', t, i * 1.3);
+    });
   }
 
   showBowler(id: BowlerDef['id'] | null): Person | null {
