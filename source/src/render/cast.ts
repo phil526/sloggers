@@ -293,7 +293,7 @@ export class Cast {
   umpire: Person | null = null;
   nonStriker: Person | null = null;
   readonly keeperHome = new THREE.Vector3(0.5, 0, 6.2);
-  readonly umpireHome = new THREE.Vector3(-0.25, 0, -21.4);
+  readonly umpireHome = new THREE.Vector3(-0.45, 0, -21.4);   // 0.10.2: a little to the leg side, out of the bowler's way
   readonly nonStrikerHome = new THREE.Vector3(-1.25, 0, -19.0);
 
   constructor(assets: Assets, mat: THREE.Material) {

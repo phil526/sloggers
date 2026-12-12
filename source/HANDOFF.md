@@ -14,6 +14,12 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.10.2 (12 Dec 2026): bowlers clear of the umpire
+Philip: "Ravi still walks through the umpire. He needs to be further to the right when he's about to throw the ball."
+- physics.ts REL_X is per bowler (ravi 0.8..1.05, tilly 0.65..0.9, nana 0.55..0.8; base releases 0.9 / 0.75 / 0.65),
+  so each bowler lets go wider of the stumps; Tilly's curve SWEEP 2.4. Umpire home x -0.45 (was -0.25).
+- Measured on screen (960 px wide, batter's camera): bowler at least ~40 px right of the umpire the whole run-up.
+
 ## 0.10.1 (12 Dec 2026): curved run-ups
 Philip: Ravi looked off to one side; "It should be veering from the right and then coming to the center."
 - game.ts `pathAt(u)` / `pathLen(u)` / `placeBowler(k)`: every run-up curves in from the right as the batter sees it
