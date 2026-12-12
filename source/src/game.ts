@@ -88,6 +88,7 @@ const toV = (p: V3, out = new THREE.Vector3()) => out.set(p.x, p.y, p.z);
 const BAT_CAM = new THREE.Vector3(0.45, 1.95, 2.7);
 const BAT_LOOK = new THREE.Vector3(-0.15, 0.35, -12);
 const DRAMA_CAM = new THREE.Vector3(0.15, 1.75, 1.35);
+const REL0 = v3(0.42, 2.2, -18.6);           // a release point before the first ball is bowled
 const DRAMA_LOOK = new THREE.Vector3(-0.3, 1.0, -14);
 
 /** A kit colour swap on the batter's texture: navy pixels take the trim colour, cream ones the whites. */
@@ -294,6 +295,7 @@ export class Game {
     this.setPhase('intro');
     this.camMode = 'intro';
     this.placeBowler(0);
+    this.paintRunUp();
     this.world.setGround(GROUND_OF[this.bowler.id]);
     this.world.setWeather(pickWeather(GROUND_OF[this.bowler.id]));
     this.audio.setScene(GROUND_OF[this.bowler.id], this.bowler.id === 'nana' ? 'boss' : 'match');
@@ -383,15 +385,40 @@ export class Game {
 
   // ---------------------------------------------------------------- the bowler
 
+  /** 0.10.1 (Philip: "veering from the right and then coming to the center"): the run-up curves in from the right,
+   *  as the batter sees it, and straightens out over the last strides, so every bowler arrives at the stumps.
+   *  How wide each bowler starts (metres): Ravi's long fast bowler's arc, Tilly's short spinner's angle, Nana between. */
+  private static readonly SWEEP: Record<string, number> = { ravi: 3.4, tilly: 1.9, nana: 2.5 };
+  private runUpLen(): number { return 6 + this.bowler.runUp * 5.5; }
+  private sweep(): number { return Game.SWEEP[this.bowler.id] ?? 2.5; }
+  /** A point on the run-up, u 0 (the mark) to 1 (the crease). */
+  private pathAt(u: number, out: THREE.Vector3): THREE.Vector3 {
+    const rel = this.d?.release ?? REL0, w = 1 - u;
+    return out.set(rel.x + 0.25 + this.sweep() * w * w, 0, rel.z - 0.9 - this.runUpLen() * w);
+  }
+  /** Ground covered from the mark to u, along the curve (for the stride timing). */
+  private pathLen(u: number): number {
+    const S = this.sweep(), D = this.runUpLen(), n = 12;
+    let L = 0;
+    for (let i = 0; i < n; i++) { const w = 1 - (i + 0.5) / n * u; L += Math.hypot(2 * S * w, D) * u / n; }
+    return L;
+  }
+
+  /** The worn grass follows this bowler's curve, from just behind the far stumps to a little past the mark. */
+  private paintRunUp(): void {
+    const D = this.runUpLen(), rel = this.d?.release ?? REL0, w0 = Math.max(0, (rel.z - 0.9 + 21) / D);
+    const pts: { x: number; z: number }[] = [];
+    for (let i = 0; i <= 16; i++) { const w = w0 + (1.06 - w0) * i / 16; this.pathAt(1 - w, tmp); pts.push({ x: tmp.x, z: tmp.z }); }
+    this.world.setRunUp(pts);
+  }
+
   private placeBowler(k: number): void {
     const b = this.bowlerP;
     if (!b) return;
-    const rel = this.d?.release ?? v3(0.55, 2.2, -18.6);
-    const runDist = 6 + this.bowler.runUp * 5.5;
-    this.bowlerStart.set(rel.x + 0.25, 0, rel.z - 0.9 - runDist);
-    this.bowlerAt.set(rel.x + 0.25, 0, rel.z - 0.9).lerp(this.bowlerStart, 1 - k);
+    this.pathAt(0, this.bowlerStart);
+    this.pathAt(k, this.bowlerAt);
     b.group.position.copy(this.bowlerAt);
-    faceDir(b.group, 0, 1);
+    faceDir(b.group, -2 * this.sweep() * (1 - k), this.runUpLen());      // along the curve, square on at the end
   }
 
   /** The bowler's run-up (k 0..1) and delivery stride, modelled on a real action (0.7.0, Philip's notes on Ravi):
@@ -413,7 +440,7 @@ export class Game {
       if (id === 'nana') { b.body.rotation.x = 0.12; b.body.rotation.z = Math.sin(this.runPhase(u) * 6) * 0.08; }
       // the real motion: Ravi's sprint, Tilly's skipping run, Nana's waddle (the walk clip, quick), every stride
       // timed to the ground covered, so the feet plant
-      const dist = u * (6 + this.bowler.runUp * 5.5);
+      const dist = this.pathLen(u);
       const gathering = x > (0.6 / stride);
       if (id === 'nana') {
         b.play('walk', dist / 0.95 * 2.33, gathering);
@@ -474,13 +501,14 @@ export class Game {
     const b = this.bowlerP; if (!b) return;
     const id = this.bowler.id;
     this.placeBowler(0);
-    const mark = tmp.copy(b.group.position);
     const walkEnd = Math.max(0.4, T - 0.85), back = Math.min(2.6, walkEnd * 2.2);
     if (t > T + 2) { personaIdle(b, id, this.t, 0.2); return; }        // waiting longer (the dog's on): idle at the mark
     if (t < walkEnd) {
       const k = t / walkEnd;
-      b.group.position.z = mark.z + back * (1 - k);
-      faceDir(b.group, 0, -1);
+      // back along the curve of the run-up (0.10.1), facing the way he walks
+      const u = back / this.runUpLen() * (1 - k);
+      this.pathAt(u, b.group.position);
+      faceDir(b.group, 2 * this.sweep() * (1 - u), -this.runUpLen());
       b.idle(this.t, 0);
       const d = back * k;
       b.play('walk', d / (id === 'nana' ? 0.8 : 1.5) * 2.33);
@@ -516,7 +544,7 @@ export class Game {
   /** Foot planting (0.8.0): the run cycle's phase comes from the distance covered, so feet don't slide. Returns a
    *  time to hand to Person.run, whose cycle at full speed is ~12 rad per second. */
   private runPhase(k: number): number {
-    const dist = k * (6 + this.bowler.runUp * 5.5);
+    const dist = this.pathLen(k);
     const stride = this.bowler.id === 'nana' ? 0.42 : this.bowler.id === 'tilly' ? 0.85 : 1.15;   // metres per step
     return dist / stride * Math.PI / (this.bowler.id === 'nana' ? 9.25 : this.bowler.id === 'tilly' ? 11 : 12.5);
   }
@@ -669,7 +697,9 @@ export class Game {
         // Nana: a little "hup!" hop off the front foot
         if (this.bowler.id === 'nana') { b.root.position.y = b.hipJoint.y - 0.04 + Math.sin(f * Math.PI) * 0.07; b.body.rotation.x = -0.2 * f; }
       } else if (this.bowlerMood === 'run') {
-        b.group.position.z += dt * 4;
+        // off the pitch: a real bowler peels away to the side after the follow-through, off the danger area
+        b.group.position.z += dt * 4; b.group.position.x += dt * 1.5;
+        faceDir(b.group, 1.5, 4);
         b.run(this.t, 0.7);
         b.play('run', (b.group.position.z - this.bowlerAt.z) / 2.4 * 1.25);
         if (b.group.position.z > this.bowlerAt.z + 3.2) this.bowlerMood = 'idle';
