@@ -16,6 +16,8 @@ export const STUMP_HALF = 0.115;         // half the width of the stumps, ball i
 export const STUMP_TOP = 0.74;
 export const FIELD_CENTRE = v3(0, 0, -10);
 export const BOUNDARY_R = 56;
+/** where a bowler may let go, across the pitch (x): just to the off side of the far stumps, over the wicket */
+export const REL_X: [number, number] = [0.28, 0.6];
 
 // ---------------------------------------------------------------- random numbers that repeat for a seed
 export function rng(seed: number): () => number {
@@ -147,7 +149,7 @@ export const BOWLERS: BowlerDef[] = [
  */
 export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1, angry = false): Delivery {
   const base: Delivery = {
-    kind: 'normal', call: '', speed: 30, release: v3(0.55, 2.25, -18.6), bounce: v3(0, 0, -6),
+    kind: 'normal', call: '', speed: 30, release: v3(0.42, 2.25, -18.6), bounce: v3(0, 0, -6),
     swing: 0, turn: 0, bounceKeep: 0.62, wobble: 0, fire: false,
   };
   const line = () => -0.35 + r() * 0.55;            // mostly at the stumps, some outside off/leg
@@ -160,7 +162,7 @@ export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1, 
     else if (r() < 0.25) { d.kind = 'bouncer'; d.call = 'BOUNCER!'; d.bounce.z = -9.5 - r(); d.bounceKeep = 0.78; }
     else if (r() < 0.2) { d.kind = 'yorker'; d.call = 'YORKER!'; d.bounce.z = -2.4; d.bounce.x = -0.02; }
   } else if (id === 'tilly') {
-    d.release = v3(0.45, 2.1, -18.9);
+    d.release = v3(0.38, 2.1, -18.9);
     d.speed = 19 + r() * 3;
     d.kind = 'spin';
     const way = r() < 0.5 ? -1 : 1;
@@ -171,7 +173,7 @@ export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1, 
     if (angry) { d.swing *= 1.5; d.turn *= 1.4; }
     if (n % 4 === 3 || (angry && n % 2 === 1)) { d.kind = 'drifter'; d.call = 'MEGA DRIFT!'; d.swing = way * 6.5; d.bounce.x = -way * 0.9 + 0.1; d.turn = -way * 1.2; }
   } else {
-    d.release = v3(0.5, 2.0, -18.7);
+    d.release = v3(0.4, 2.0, -18.7);
     const pick = n % 4 === 3 || (angry && r() < 0.35) ? 'sneaky' : angry ? (['moon', 'wobble'] as const)[Math.floor(r() * 2)] : (['normal', 'moon', 'wobble'] as const)[Math.floor(r() * 3)];
     d.speed = 22 + r() * 4;
     d.bounce = v3(line(), 0, -4.5 - r() * 2);
@@ -188,7 +190,19 @@ export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1, 
   // arrives between just leg side of the stumps and a little outside off
   const c = fly(d).contact.x;
   const want = Math.max(-0.28, Math.min(0.38, c));
-  d.release.x += want - c; d.bounce.x += want - c;
+  // 0.10.1 (Philip: the bowler should come in to the centre): the release only slides a little, so the bowler always
+  // lets go right beside the stumps; the rest of the correction angles the ball through its bounce instead
+  const rx = Math.max(REL_X[0], Math.min(REL_X[1], d.release.x + want - c)) - d.release.x;
+  d.release.x += rx; d.bounce.x += rx;
+  for (let i = 0; i < 3; i++) {
+    const c1 = fly(d).contact.x;
+    if (Math.abs(c1 - want) < 0.005) break;
+    d.bounce.x += 0.1;
+    const slope = (fly(d).contact.x - c1) / 0.1;
+    d.bounce.x -= 0.1;
+    if (Math.abs(slope) < 0.2) { d.release.x += want - c1; d.bounce.x += want - c1; break; }   // never happens; safe
+    d.bounce.x += (want - c1) / slope;
+  }
   return d;
 }
 

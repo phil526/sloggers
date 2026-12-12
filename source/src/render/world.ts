@@ -48,6 +48,7 @@ export class World {
   readonly grassMats: THREE.Material[] = [];
   scenery!: Scenery;
   private waveT = -1;
+  private runUpStrip!: THREE.Mesh;
   readonly stumps: THREE.Mesh[] = [];        // batter's end: off, middle, leg
   readonly bails: THREE.Mesh[] = [];
   readonly farStumps: THREE.Object3D = new THREE.Group();
@@ -182,8 +183,10 @@ export class World {
       g.fillStyle = gr; g.fillRect(14, 0, 36, 256);
       for (let i = 0; i < 300; i++) { g.fillStyle = `rgba(120,90,50,${Math.random() * 0.3 * (i / 300)})`; g.fillRect(14 + Math.random() * 36, Math.random() * 256, 3, 4); }
     });
-    const runUp = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 12), new THREE.MeshLambertMaterial({ map: runTex, transparent: true, depthWrite: false }));
-    runUp.rotation.x = -Math.PI / 2; runUp.position.set(0.5, 0.014, -27); runUp.receiveShadow = true;
+    const runUp = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ map: runTex, transparent: true, depthWrite: false }));
+    runUp.position.y = 0.014; runUp.receiveShadow = true;
+    this.runUpStrip = runUp;
+    this.setRunUp([{ x: 0.5, z: -21 }, { x: 0.5, z: -33 }]);
     this.scene.add(runUp);
     this.grassMats.push(runUp.material);
     // stumps and bails at both ends
@@ -202,6 +205,32 @@ export class World {
       }
     }
     this.scene.add(this.farStumps);
+  }
+
+  /** The worn strip of grass along the bowler's run-up (0.10.1: it follows each bowler's curve). Points run from
+   *  just behind the far stumps out to the mark. */
+  setRunUp(pts: { x: number; z: number }[], width = 1.5): void {
+    const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+    let len = 0;
+    for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+    let at = 0;
+    pts.forEach((p, i) => {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+      const nx = dz / l * width / 2, nz = -dx / l * width / 2;
+      if (i > 0) at += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+      const v = at / len;
+      pos.push(p.x - nx, 0, p.z - nz, p.x + nx, 0, p.z + nz);
+      uv.push(0, v, 1, v);
+      if (i > 0) { const k = i * 2; idx.push(k - 2, k, k - 1, k - 1, k, k + 1); }
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, j) => (j % 3 === 1 ? 1 : 0)), 3));
+    g.setIndex(idx);
+    this.runUpStrip.geometry.dispose();
+    this.runUpStrip.geometry = g;
   }
 
   resetStumps(): void {

@@ -14,6 +14,17 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.10.1 (12 Dec 2026): curved run-ups
+Philip: Ravi looked off to one side; "It should be veering from the right and then coming to the center."
+- game.ts `pathAt(u)` / `pathLen(u)` / `placeBowler(k)`: every run-up curves in from the right as the batter sees it
+  (+x) and is straight for the last strides: x = end + SWEEP * (1-u)^2 (SWEEP ravi 3.4, tilly 1.9, nana 2.5 m). The
+  bowler faces along the curve; stride timing (runPhase, clips) uses the distance along the curve. The walk back to
+  the mark follows the same curve; after the follow-through the bowler peels off the pitch to the off side.
+- physics.ts: the release stays beside the stumps (REL_X 0.28..0.6; base releases 0.42 / 0.38 / 0.4). The "keep the
+  ball in reach" correction now angles the ball through its bounce instead of moving the bowler across (Tilly's
+  drifters used to be let go from 1.6 m wide or from behind the stumps).
+- world.ts `setRunUp(points)`: the worn grass strip is a ribbon along the bowler's curve (Game.paintRunUp per match).
+
 ## 0.10.0 (11 Dec 2026): 10 animation upgrades
 
 1-4 Ravi's bowling (game.poseBowler): run-up position eases from a jog to a sprint (u = 0.4x + 0.6x^2), the run clip
