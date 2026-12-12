@@ -88,7 +88,7 @@ const toV = (p: V3, out = new THREE.Vector3()) => out.set(p.x, p.y, p.z);
 const BAT_CAM = new THREE.Vector3(0.45, 1.95, 2.7);
 const BAT_LOOK = new THREE.Vector3(-0.15, 0.35, -12);
 const DRAMA_CAM = new THREE.Vector3(0.15, 1.75, 1.35);
-const REL0 = v3(0.42, 2.2, -18.6);           // a release point before the first ball is bowled
+const REL0 = v3(0.9, 2.2, -18.6);           // a release point before the first ball is bowled
 const DRAMA_LOOK = new THREE.Vector3(-0.3, 1.0, -14);
 
 /** A kit colour swap on the batter's texture: navy pixels take the trim colour, cream ones the whites. */
@@ -388,7 +388,7 @@ export class Game {
   /** 0.10.1 (Philip: "veering from the right and then coming to the center"): the run-up curves in from the right,
    *  as the batter sees it, and straightens out over the last strides, so every bowler arrives at the stumps.
    *  How wide each bowler starts (metres): Ravi's long fast bowler's arc, Tilly's short spinner's angle, Nana between. */
-  private static readonly SWEEP: Record<string, number> = { ravi: 3.4, tilly: 1.9, nana: 2.5 };
+  private static readonly SWEEP: Record<string, number> = { ravi: 3.4, tilly: 2.4, nana: 2.5 };
   private runUpLen(): number { return 6 + this.bowler.runUp * 5.5; }
   private sweep(): number { return Game.SWEEP[this.bowler.id] ?? 2.5; }
   /** A point on the run-up, u 0 (the mark) to 1 (the crease). */
