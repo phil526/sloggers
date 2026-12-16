@@ -23,15 +23,22 @@ export const KITS: KitDef[] = [
 
 export const LIFE_PRICE = 60;
 
-export interface Save { coins: number; owned: string[]; bat: string; kit: string; lives: number; stars: Record<string, boolean[]> }
+export interface Save {
+  coins: number; owned: string[]; bat: string; kit: string; lives: number; stars: Record<string, boolean[]>;
+  /** 0.11.0 modes: best endless score and best Target Smash points; today's daily challenge. */
+  best: { endless: number; smash: number };
+  daily: { date: string; best: number; tries: number; log: string[] };
+}
 
 const KEY = 'sloggers.meta';
 export function loadSave(): Save {
-  const s: Save = { coins: 0, owned: ['willow', 'navy'], bat: 'willow', kit: 'navy', lives: 0, stars: {} };
+  const s: Save = { coins: 0, owned: ['willow', 'navy'], bat: 'willow', kit: 'navy', lives: 0, stars: {}, best: { endless: 0, smash: 0 }, daily: { date: '', best: -1, tries: 0, log: [] } };
   try {
     s.coins = Number(localStorage.getItem('sloggers.coins') || 0) || 0;
     Object.assign(s, JSON.parse(localStorage.getItem(KEY) || '{}'));
   } catch { /* fresh */ }
+  s.best = Object.assign({ endless: 0, smash: 0 }, s.best);
+  s.daily = Object.assign({ date: '', best: -1, tries: 0, log: [] as string[] }, s.daily);
   if (!s.owned.includes('willow')) s.owned.push('willow');
   if (!s.owned.includes('navy')) s.owned.push('navy');
   return s;

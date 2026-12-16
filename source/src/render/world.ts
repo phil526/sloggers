@@ -41,7 +41,7 @@ export class World {
   readonly scene = new THREE.Scene();
   readonly sun = new THREE.DirectionalLight(0xfff1d6, 2.6);
   readonly targets: Target[] = [];
-  readonly crowd: { p: Person; seed: number; base: THREE.Vector3; angle: number; flag: THREE.Object3D | null; catchT: number; duckT: number; brolly: THREE.Object3D | null }[] = [];
+  readonly crowd: { p: Person; seed: number; base: THREE.Vector3; angle: number; flag: THREE.Object3D | null; catchT: number; duckT: number; spillT: number; brolly: THREE.Object3D | null }[] = [];
   readonly weather: Weather;
   bigScreen!: BigScreen;
   readonly hemi = new THREE.HemisphereLight(0xcfe8ff, 0x5a7a3a, 1.25);
@@ -463,7 +463,7 @@ export class World {
           }
           let brolly: THREE.Object3D | null = null;
           if (n % 3 !== 0) { brolly = umbrella(n); brolly.position.set(0.08, 0.42, 0); brolly.rotation.z = ((n * 37) % 10 / 10 - 0.5) * 0.4; p.group.add(brolly); }
-          this.crowd.push({ p, seed: n * 1.7, base: p.group.position.clone(), angle: a + k * 2.6, flag, catchT: -1, duckT: -1, brolly });
+          this.crowd.push({ p, seed: n * 1.7, base: p.group.position.clone(), angle: a + k * 2.6, flag, catchT: -1, duckT: -1, spillT: -1, brolly });
           n++;
         }
       }
@@ -486,6 +486,51 @@ export class World {
     return true;
   }
 
+  /** 0.11.0 ball-cam: the nearest fan (within `r` m) dashes over to where a big six will come down, to catch it or
+   *  get soaked. They go back to their seat a few seconds later. Returns where they stand, or null. */
+  private borrowed: { c: World['crowd'][number]; home: THREE.Vector3; yaw: number; until: number } | null = null;
+  borrowFan(p: THREE.Vector3, t: number, r = 90): THREE.Vector3 | null {
+    this.returnFan();
+    let best: (typeof this.crowd)[number] | null = null, bd = r * r;
+    for (const c of this.crowd) { const d = (c.base.x - p.x) ** 2 + (c.base.z - p.z) ** 2; if (d < bd && !c.flag) { bd = d; best = c; } }
+    if (!best) return null;
+    this.borrowed = { c: best, home: best.base.clone(), yaw: best.p.group.rotation.y, until: t + 6 };
+    const inward = new THREE.Vector3(-p.x, 0, -10 - p.z).normalize();
+    best.base.set(p.x + inward.x * 0.9, this.scenery.ground === 'stadium' ? Math.max(0, p.y - 1.2) : 0, p.z + inward.z * 0.9);
+    best.p.group.position.copy(best.base);
+    best.p.group.rotation.y = Math.atan2(-inward.x, -inward.z);     // facing the field
+    return best.base;
+  }
+  private returnFan(): void {
+    const b = this.borrowed; if (!b) return;
+    b.c.base.copy(b.home); b.c.p.group.position.copy(b.home); b.c.catchT = -1; b.c.spillT = -1;
+    b.c.p.group.rotation.y = b.yaw;
+    this.borrowed = null;
+  }
+
+  /** 0.11.0 ball-cam: the fan nearest where a big six comes down (within `r` m), or null. */
+  fanNear(p: THREE.Vector3, r = 8): THREE.Vector3 | null {
+    let best: (typeof this.crowd)[number] | null = null, bd = r * r;
+    for (const c of this.crowd) { const d = (c.base.x - p.x) ** 2 + (c.base.z - p.z) ** 2; if (d < bd) { bd = d; best = c; } }
+    return best ? best.base : null;
+  }
+  /** That fan's drink goes everywhere: arms flung out, soaked. Returns where the drink was, or null. */
+  crowdSpill(p: THREE.Vector3, t: number, r = 8): THREE.Vector3 | null {
+    let best: (typeof this.crowd)[number] | null = null, bd = r * r;
+    for (const c of this.crowd) { const d = (c.base.x - p.x) ** 2 + (c.base.z - p.z) ** 2; if (d < bd) { bd = d; best = c; } }
+    if (!best) return null;
+    best.spillT = t; best.duckT = -1;
+    return best.base.clone().setY(best.base.y + 1.1);
+  }
+  /** A catch by the fan nearest the ball, looking further than crowdCatch (the ball-cam always finds someone). */
+  crowdCatchNear(p: THREE.Vector3, t: number, r = 8): boolean {
+    let best: (typeof this.crowd)[number] | null = null, bd = r * r;
+    for (const c of this.crowd) { const d = (c.base.x - p.x) ** 2 + (c.base.z - p.z) ** 2; if (d < bd) { bd = d; best = c; } }
+    if (!best) return false;
+    best.catchT = t; best.duckT = -1;
+    return true;
+  }
+
   /** A big hit coming down into the crowd: everyone near where it lands ducks, hands over heads. */
   crowdDuck(p: THREE.Vector3, t: number): void {
     for (const c of this.crowd) if ((c.base.x - p.x) ** 2 + (c.base.z - p.z) ** 2 < 100 && c.catchT < 0) c.duckT = t;
@@ -500,6 +545,7 @@ export class World {
   }
 
   update(t: number, dt: number, camera?: THREE.Camera): void {
+    if (this.borrowed && t > this.borrowed.until) this.returnFan();
     this.scenery.update(t, dt);
     if (camera) this.weather.update(t, dt, camera);
     this.flipScore(dt);
@@ -514,6 +560,14 @@ export class World {
         c.p.group.position.y = c.base.y + 0.25 + Math.abs(Math.sin((t - c.catchT) * 8)) * 0.15;
         continue;
       }
+      if (c.spillT >= 0 && t - c.spillT < 2.8) {
+        // soaked! arms flung wide, shaking it off, then a sad look down
+        const k = t - c.spillT;
+        c.p.rest(); c.p.pointArm(0, new THREE.Vector3(-1, 0.25 + Math.sin(k * 18) * 0.15, 0.2)); c.p.pointArm(1, new THREE.Vector3(1, 0.25 - Math.sin(k * 18) * 0.15, 0.2));
+        c.p.body.rotation.z = Math.sin(k * 22) * 0.12 * Math.max(0, 1 - k / 2); c.p.body.rotation.x = k > 1.6 ? 0.35 : -0.1;
+        c.p.group.position.y = c.base.y + 0.2;
+        continue;
+      } else if (c.spillT >= 0) c.spillT = -1;
       if (c.duckT >= 0 && t - c.duckT < 1.6) {
         // duck! hands over heads, heads down
         const k = Math.min(1, (t - c.duckT) * 6) * Math.min(1, (1.6 - (t - c.duckT)) * 3);

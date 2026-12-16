@@ -8,17 +8,21 @@ import { GROUND_NAME } from './render/scenery';
 import { BOWLERS, type BowlerDef } from './sim/physics';
 import { BATS, KITS, LIFE_PRICE, MISSIONS } from './meta';
 import { IS_XBOX, type Input, type PadNav } from './input';
+import { MODES, type ModeId, today, dailyBowler } from './modes';
 import type { Audio } from './audio/audio';
 
 /** "Back to arcade" shows only on the arcade site (or with ?arcade), never on the Claude link. */
 export const ARCADE = /^(phil526\.github\.io|(www\.)?trocaderoarcade\.com)$/.test(location.hostname) || /[?&]arcade\b/.test(location.search);
 export function goToArcade(): void { setTimeout(() => { location.href = 'https://phil526.github.io/'; }, 200); }
 
-export interface Settings { sound: number; crowd: number; music: number; vibration: boolean; touch: 'joystick' | 'dpad'; marker: boolean; pace: 'gentle' | 'normal' | 'spicy' }
-const DEFAULTS: Settings = { sound: 8, crowd: 7, music: 6, vibration: true, touch: 'joystick', marker: true, pace: 'normal' };
+export interface Settings { sound: number; crowd: number; music: number; vibration: boolean; touch: 'joystick' | 'dpad'; marker: boolean; pace: 'gentle' | 'normal' | 'spicy'; night: 'day' | 'night' | 'mix' }
+const DEFAULTS: Settings = { sound: 8, crowd: 7, music: 6, vibration: true, touch: 'joystick', marker: true, pace: 'normal', night: 'mix' };
 const PACE = { gentle: 0.76, normal: 0.9, spicy: 1.05 };
 
-type Screen = 'title' | 'pick' | 'howto' | 'settings' | 'pause' | 'results' | 'shop' | 'none';
+type Screen = 'title' | 'modes' | 'pick' | 'pass' | 'howto' | 'settings' | 'pause' | 'results' | 'shop' | 'none';
+
+/** 0.11.0 walk-out card: each bowler's ratings out of 5. */
+const RATINGS: Record<string, [number, number, number]> = { ravi: [5, 1, 3], tilly: [2, 5, 3], nana: [2, 3, 5] };
 
 const h = (tag: string, cls = '', html = ''): HTMLElement => { const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; };
 
@@ -41,6 +45,8 @@ export class UI implements UIHooks {
   private runEl = h('div', 'runcall');
   private dramaEl = h('div', 'dramabar');
   private missionEl = h('div', 'missionpop');
+  private tvEl = h('div', 'tvbar');
+  private pickMode: ModeId = 'match';
   private shotKey = '';
   settings: Settings = { ...DEFAULTS };
   game!: Game;
@@ -50,7 +56,7 @@ export class UI implements UIHooks {
     try { Object.assign(this.settings, JSON.parse(localStorage.getItem('sloggers.settings') || '{}')); } catch { /* fresh */ }
     parent.appendChild(this.root);
     if (IS_XBOX || /[?&]tv\b/.test(location.search)) document.documentElement.classList.add('tv');
-    this.root.append(this.glintEl, this.hudEl, this.dramaEl, this.touchEl, this.stampEl, this.timingEl, this.callEl, this.bonusEl, this.introEl, this.hintEl, this.shotEl, this.runEl, this.missionEl);
+    this.root.append(this.glintEl, this.hudEl, this.dramaEl, this.touchEl, this.stampEl, this.timingEl, this.callEl, this.bonusEl, this.introEl, this.hintEl, this.shotEl, this.runEl, this.missionEl, this.tvEl);
     input.onNav = d => this.nav(d);
     input.onPause = () => this.pauseKey();
     input.onDevice = () => this.refreshHints();
@@ -67,7 +73,7 @@ export class UI implements UIHooks {
     this.audio.setCrowd(s.crowd / 10);
     this.audio.setMusic(s.music / 10);
     this.input.vibrate = s.vibration;
-    if (this.game) { this.game.ease = PACE[s.pace]; this.game.aidMarker = s.marker; }
+    if (this.game) { this.game.ease = PACE[s.pace]; this.game.aidMarker = s.marker; this.game.nightPref = s.night; }
     this.touchEl.classList.toggle('dpad', s.touch === 'dpad');
     try { localStorage.setItem('sloggers.settings', JSON.stringify(s)); } catch { /* private mode */ }
   }
@@ -95,14 +101,45 @@ export class UI implements UIHooks {
     if (s === 'title') {
       el.append(h('div', 'logo', `<div class="logo-art" role="img" aria-label="SLOGGERS"></div><div class="logo-sub">ARCADE CRICKET · SMASH IT OUT OF THE GROUND</div>`));
       const menu = h('div', 'menu');
-      menu.append(this.btn('PLAY', () => this.show('pick'), 'primary'), this.btn('SHOP', () => this.show('shop')), this.btn('HOW TO PLAY', () => this.show('howto')), this.btn('SETTINGS', () => { this.back = 'title'; this.show('settings'); }));
+      menu.append(this.btn('PLAY', () => this.show('modes'), 'primary'), this.btn('SHOP', () => this.show('shop')), this.btn('HOW TO PLAY', () => this.show('howto')), this.btn('SETTINGS', () => { this.back = 'title'; this.show('settings'); }));
       if (ARCADE) menu.append(this.btn('BACK TO ARCADE', goToArcade, 'danger'));
       el.append(menu);
       el.append(h('div', 'coins-line', `<span class="coin"></span> ${game.coinsTotal} COINS`));
       if (IS_XBOX) el.append(h('div', 'note', 'HOLD THE MENU BUTTON, THEN CHOOSE "USE GAME CONTROLS" IF THE CONTROLLER MOVES A POINTER.<br>HOLD THE VIEW BUTTON FOR FULL SCREEN.'));
-      el.append(h('div', 'note small', 'Prototype 0.10 · working title'));
+      el.append(h('div', 'note small', 'Prototype 0.11 · working title'));
+    } else if (s === 'modes') {
+      el.append(h('h2', '', 'HOW DO YOU WANT TO PLAY?'));
+      const row = h('div', 'cards modes');
+      const sv = game.save, td = today();
+      for (const m of MODES) {
+        const line = m.id === 'endless' ? `BEST ${sv.best.endless}` : m.id === 'smash' ? `BEST ${sv.best.smash} POINTS`
+          : m.id === 'daily' ? `TODAY: ${dailyBowler().name}${sv.daily.date === td.key && sv.daily.best >= 0 ? ` · YOUR BEST ${sv.daily.best}` : ''}`
+          : m.id === 'duo' ? 'ONE SCREEN, PASS IT ON' : `${game.beaten().length} OF ${BOWLERS.length} BEATEN`;
+        const c = h('button', `card mcard m-${m.id}`, `<div class="mc-name">${m.name}</div><div class="mc-blurb">${m.blurb}</div><div class="mc-line">${line}</div><i class="tc-shine"></i>`);
+        c.addEventListener('click', () => {
+          this.audio.unlock(); this.audio.play('chime', 1);
+          if (m.id === 'match' || m.id === 'duo') { this.pickMode = m.id; this.show('pick'); } else this.begin('ravi', m.id);
+        });
+        row.append(c);
+      }
+      el.append(row);
+      const mb = h('div', 'menu row'); mb.append(this.btn('BACK', () => this.show('title'), 'small')); el.append(mb);
+    } else if (s === 'pass') {
+      const r = (data as MatchStats) ?? this.lastResults!;
+      this.lastResults = r;
+      el.append(h('h2', '', 'PLAYER 1 IS DONE'));
+      const p = h('div', 'panel');
+      p.append(h('div', 'stat-big', `${r.runs}<small>/${r.wkts}</small>`));
+      p.append(h('div', 'stat-label', `Against ${r.bowler.name} · ${r.balls} balls`));
+      p.append(this.wagon(r.shots));
+      p.append(h('div', 'pass-ask', `PASS IT TO PLAYER 2<br><b>NEED ${r.runs + 1} OFF 6 TO WIN</b>`));
+      el.append(p);
+      const menu = h('div', 'menu');
+      menu.append(this.btn('PLAYER 2: GO!', () => { this.show('none'); game.startDuo2(); }, 'primary'));
+      menu.append(this.btn('MENU', () => { game.toMenu(); this.show('title'); }));
+      el.append(menu);
     } else if (s === 'pick') {
-      el.append(h('h2', '', 'PICK YOUR BOWLER'));
+      el.append(h('h2', '', this.pickMode === 'duo' ? '2 PLAYERS: PICK THE BOWLER' : 'PICK YOUR BOWLER'));
       const beaten = game.beaten();
       const row = h('div', 'cards');
       for (const b of BOWLERS) {
@@ -116,11 +153,11 @@ export class UI implements UIHooks {
           <div class="card-stars">${stars}</div>
           <div class="card-trick">${b.trick}</div>
           <div class="card-chase">CHASE <b>${b.target}</b> OFF <b>${b.balls}</b> BALLS · ${b.wickets} WICKETS</div><i class="tc-shine"></i>`);
-        c.addEventListener('click', () => { this.audio.unlock(); this.audio.play('chime', 1); this.begin(b.id); });
+        c.addEventListener('click', () => { this.audio.unlock(); this.audio.play('chime', 1); this.begin(b.id, this.pickMode); });
         row.append(c);
       }
       el.append(row);
-      const m = h('div', 'menu row'); m.append(this.btn('BACK', () => this.show('title'), 'small')); el.append(m);
+      const m = h('div', 'menu row'); m.append(this.btn('BACK', () => this.show('modes'), 'small')); el.append(m);
     } else if (s === 'howto') {
       el.append(h('h2', '', 'HOW TO PLAY'));
       el.append(h('div', 'panel howto-panel', `
@@ -158,6 +195,7 @@ export class UI implements UIHooks {
       opt('Touch controls', () => st.touch === 'joystick' ? 'JOYSTICK' : 'D-PAD', () => { st.touch = st.touch === 'joystick' ? 'dpad' : 'joystick'; });
       opt('Bounce marker', () => st.marker ? 'ON' : 'OFF', () => { st.marker = !st.marker; });
       opt('Ball speed', () => st.pace.toUpperCase(), d => { const o: Settings['pace'][] = ['gentle', 'normal', 'spicy']; st.pace = o[Math.max(0, Math.min(2, o.indexOf(st.pace) + d))]; });
+      opt('Match time', () => st.night === 'mix' ? 'DAY OR NIGHT' : st.night.toUpperCase(), d => { const o: Settings['night'][] = ['day', 'mix', 'night']; st.night = o[Math.max(0, Math.min(2, o.indexOf(st.night) + d))]; });
       el.append(p);
       const m = h('div', 'menu row'); m.append(this.btn('BACK', () => this.show(this.back), 'small')); el.append(m);
     } else if (s === 'pause') {
@@ -165,12 +203,12 @@ export class UI implements UIHooks {
       const menu = h('div', 'menu');
       menu.append(
         this.btn('RESUME', () => this.resume(), 'primary'),
-        this.btn('RESTART', () => this.begin(game.bowler.id)),
+        this.btn('RESTART', () => this.begin(game.mode === 'duo' && game.duo.p1 ? game.duo.p1.bowler.id : game.bowler.id, game.mode)),
         this.btn('SETTINGS', () => { this.back = 'pause'; this.show('settings'); }),
         this.btn('QUIT TO MENU', () => { game.toMenu(); this.show('title'); }),
       );
       if (ARCADE) menu.append(this.btn('BACK TO ARCADE', goToArcade, 'danger'));
-      el.append(this.missionList(game.bowler.id, game.missionsDone));
+      if (game.mode === 'match') el.append(this.missionList(game.bowler.id, game.missionsDone));
       el.append(menu);
     } else if (s === 'shop') {
       el.append(h('h2', '', 'SHOP'));
@@ -206,21 +244,7 @@ export class UI implements UIHooks {
     } else if (s === 'results') {
       const r = (data as MatchStats) ?? this.lastResults!;
       this.lastResults = r;
-      el.append(h('h2', r.won ? 'won' : 'lost', r.won ? 'YOU WIN!' : 'SO CLOSE!'));
-      const p = h('div', 'panel');
-      p.append(h('div', 'stat-big', `${r.runs}<small>/${r.wkts}</small>`));
-      p.append(h('div', 'stat-label', `${r.won ? 'Chased' : 'Needed'} ${r.bowler.target} against ${r.bowler.name} · ${r.balls} balls`));
-      p.append(h('div', 'stats', `<div>${r.sixes}<small>Sixes</small></div><div>${r.fours}<small>Fours</small></div><div>${r.smashes}<small>Smashes</small></div><div>${r.bestCombo}<small>Best combo</small></div><div>${r.perfects}<small>Perfect hits</small></div><div>+${r.coins}<small>Coins</small></div>`));
-      el.append(p);
-      el.append(this.missionList(r.bowler.id, game.missionsDone));
-      const menu = h('div', 'menu');
-      const i = BOWLERS.findIndex(b => b.id === r.bowler.id);
-      if (r.won && i < BOWLERS.length - 1) menu.append(this.btn(`NEXT: ${BOWLERS[i + 1].name}`, () => this.begin(BOWLERS[i + 1].id), 'primary'));
-      menu.append(this.btn('PLAY AGAIN', () => this.begin(r.bowler.id), r.won && i < BOWLERS.length - 1 ? '' : 'primary'));
-      menu.append(this.btn('PICK BOWLER', () => { game.toMenu(); this.show('pick'); }));
-      menu.append(this.btn('SHOP', () => { game.toMenu(); this.show('shop'); }));
-      menu.append(this.btn('MENU', () => { game.toMenu(); this.show('title'); }));
-      el.append(menu);
+      this.resultsScreen(el, r);
     }
     this.root.append(el);
     this.screens.set(s, el);
@@ -234,9 +258,124 @@ export class UI implements UIHooks {
       `<div class="m ${done[i] ? 'done' : ever[i] ? 'ever' : ''}"><i>★</i>${m.text}</div>`).join(''));
   }
 
-  private begin(id: BowlerDef['id']): void {
+  private begin(id: BowlerDef['id'], mode: ModeId = 'match'): void {
     this.show('none');
-    this.game.start(id);
+    this.game.start(id, mode);
+  }
+
+  /** The results screen for each way to play (0.11.0). */
+  private resultsScreen(el: HTMLElement, r: MatchStats): void {
+    const game = this.game;
+    const statGrid = `<div>${r.sixes}<small>Sixes</small></div><div>${r.fours}<small>Fours</small></div><div>${r.smashes}<small>Smashes</small></div><div>${r.bestCombo}<small>Best combo</small></div><div>${r.perfects}<small>Perfect hits</small></div><div>+${r.coins}<small>Coins</small></div>`;
+    const p = h('div', 'panel results-panel');
+    const menu = h('div', 'menu');
+    const toMenu = (sc: Screen) => () => { game.toMenu(); this.show(sc); };
+    if (r.mode === 'match') {
+      el.append(h('h2', r.won ? 'won' : 'lost', r.won ? 'YOU WIN!' : 'SO CLOSE!'));
+      p.append(h('div', 'stat-big', `${r.runs}<small>/${r.wkts}</small>`));
+      p.append(h('div', 'stat-label', `${r.won ? 'Chased' : 'Needed'} ${game.rules.target} against ${r.bowler.name} · ${r.balls} balls`));
+      p.append(h('div', 'res-row', ''));
+      (p.lastChild as HTMLElement).append(this.wagon(r.shots), h('div', 'stats', statGrid));
+      el.append(p);
+      el.append(this.missionList(r.bowler.id, game.missionsDone));
+      const i = BOWLERS.findIndex(b => b.id === r.bowler.id);
+      if (r.won && i < BOWLERS.length - 1) menu.append(this.btn(`NEXT: ${BOWLERS[i + 1].name}`, () => this.begin(BOWLERS[i + 1].id), 'primary'));
+      menu.append(this.btn('PLAY AGAIN', () => this.begin(r.bowler.id), r.won && i < BOWLERS.length - 1 ? '' : 'primary'));
+      menu.append(this.btn('PICK BOWLER', () => { this.pickMode = 'match'; game.toMenu(); this.show('pick'); }));
+    } else if (r.mode === 'endless' || r.mode === 'smash') {
+      const pts = r.mode === 'smash';
+      el.append(h('h2', r.newBest ? 'won' : '', r.newBest ? 'NEW BEST!' : pts ? 'TIME!' : 'OUT!'));
+      p.append(h('div', 'stat-big', pts ? `${r.runs}<small> PTS</small>` : `${r.runs}`));
+      p.append(h('div', 'stat-label', pts ? `Target Smash · ${r.smashes} targets smashed · best ${game.save.best.smash}` : `Endless · ${Math.ceil(r.balls / 6)} over${r.balls > 6 ? 's' : ''} · ${r.balls} balls · best ${game.save.best.endless}`));
+      p.append(h('div', 'res-row', ''));
+      (p.lastChild as HTMLElement).append(this.wagon(r.shots), h('div', 'stats', statGrid));
+      el.append(p);
+      menu.append(this.btn('PLAY AGAIN', () => this.begin('ravi', r.mode), 'primary'));
+    } else if (r.mode === 'daily') {
+      const d = game.save.daily;
+      el.append(h('h2', r.newBest ? 'won' : '', r.newBest ? 'DAILY: NEW BEST!' : 'DAILY CHALLENGE'));
+      const url = this.dailyCard(r);
+      p.append(h('img', 'daily-card'));
+      (p.lastChild as HTMLImageElement).src = url; (p.lastChild as HTMLImageElement).alt = `Daily challenge score ${r.runs}`;
+      p.append(h('div', 'stat-label', `Today's best ${d.best} · ${d.tries} ${d.tries === 1 ? 'try' : 'tries'} · same balls for everyone until midnight`));
+      el.append(p);
+      menu.append(this.btn('SHARE MY SCORE', () => this.shareCard(url, r.runs), 'primary'));
+      menu.append(this.btn('TRY AGAIN', () => this.begin('ravi', 'daily')));
+    } else {
+      const p1 = game.duo.p1!, a = p1.runs, b = r.runs;
+      el.append(h('h2', 'won', b > a ? 'PLAYER 2 WINS!' : a > b ? 'PLAYER 1 WINS!' : 'IT\'S A TIE!'));
+      const row = h('div', 'duo-row');
+      for (const [who, x] of [['PLAYER 1', p1], ['PLAYER 2', r]] as const) {
+        const c = h('div', 'duo-side' + ((who === 'PLAYER 1' ? a > b : b > a) ? ' win' : ''));
+        c.append(h('div', 'duo-who', who), h('div', 'stat-big', `${x.runs}<small>/${x.wkts}</small>`), h('div', 'stat-label', `${x.sixes} sixes · ${x.fours} fours`), this.wagon(x.shots));
+        row.append(c);
+      }
+      p.append(row);
+      el.append(p);
+      menu.append(this.btn('REMATCH', () => this.begin(r.bowler.id, 'duo'), 'primary'));
+      menu.append(this.btn('PICK BOWLER', () => { this.pickMode = 'duo'; game.toMenu(); this.show('pick'); }));
+    }
+    menu.append(this.btn('PLAY ANOTHER WAY', toMenu('modes')));
+    menu.append(this.btn('SHOP', toMenu('shop')));
+    menu.append(this.btn('MENU', toMenu('title')));
+    el.append(menu);
+  }
+
+  /** 0.11.0 TV graphics: the wagon wheel, where every scoring shot went. */
+  private wagon(shots: MatchStats['shots']): HTMLElement {
+    const S = 1.55, cx = 100, cy = 100 + 10 * S, R = 56 * S;
+    const col = (n: number) => n >= 6 ? '#ffc526' : n >= 4 ? '#49d86a' : '#9fd0ff';
+    const lines = shots.filter(t => t.runs > 0).map(t => {
+      let x = cx + t.x * S, y = cy + t.z * S;
+      const dx = x - 100, dy = y - 100, d = Math.hypot(dx, dy), lim = R + (t.runs >= 6 ? 8 : 0);
+      if (d > lim) { x = 100 + dx / d * lim; y = 100 + dy / d * lim; }
+      return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${col(t.runs)}" stroke-width="${t.runs >= 4 ? 2.6 : 1.8}" stroke-linecap="round"/><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${t.runs >= 6 ? 3.4 : 2.4}" fill="${col(t.runs)}"/>`;
+    }).join('');
+    const n = (k: (r: number) => boolean) => shots.filter(t => k(t.runs)).length;
+    const el = h('div', 'wagon', `<svg viewBox="0 0 200 200" aria-label="Wagon wheel"><circle cx="100" cy="100" r="${R + 8}" fill="#0d3a18"/><circle cx="100" cy="100" r="${R}" fill="#1f7a35" stroke="#fff6df" stroke-width="2"/><circle cx="100" cy="100" r="${R * 0.5}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-dasharray="3 4"/><rect x="${cx - 2.5}" y="${cy - 20 * S}" width="5" height="${20 * S}" fill="#d8c89a" rx="1"/>${lines}</svg><div class="wg-key"><span style="color:#ffc526">● ${n(r => r >= 6)} SIXES</span><span style="color:#49d86a">● ${n(r => r === 4 || r === 5)} FOURS</span><span style="color:#9fd0ff">● ${n(r => r > 0 && r < 4)} RUNS</span></div>`);
+    return el;
+  }
+
+  /** The daily challenge score card, drawn to a picture players can share or screenshot. */
+  private dailyCard(r: MatchStats): string {
+    const c = document.createElement('canvas'); c.width = 720; c.height = 400;
+    const g = c.getContext('2d')!;
+    const gr = g.createLinearGradient(0, 0, 0, 400); gr.addColorStop(0, '#2a8c40'); gr.addColorStop(1, '#0f3d1a');
+    g.fillStyle = gr; g.fillRect(0, 0, 720, 400);
+    for (let i = 0; i < 9; i++) { g.fillStyle = i % 2 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'; g.fillRect(i * 80, 0, 80, 400); }
+    g.strokeStyle = '#fff6df'; g.lineWidth = 8; g.strokeRect(14, 14, 692, 372);
+    g.textAlign = 'center'; g.fillStyle = '#ffc526'; g.font = 'italic 900 44px "Segoe UI", system-ui, sans-serif';
+    g.fillText('SLOGGERS DAILY', 360, 76);
+    g.fillStyle = '#fff6df'; g.font = '800 22px "Segoe UI", system-ui, sans-serif';
+    g.fillText(`${today().key}  ·  vs ${r.bowler.name}`, 360, 114);
+    g.font = 'italic 900 120px "Segoe UI", system-ui, sans-serif'; g.fillStyle = '#ffffff';
+    g.fillText(`${r.runs}/${r.wkts}`, 360, 236);
+    const log = r.log.slice(0, 8), w = 56, x0 = 360 - (log.length * w) / 2 + w / 2;
+    log.forEach((v, i) => {
+      const x = x0 + i * w;
+      g.beginPath(); g.arc(x, 290, 22, 0, Math.PI * 2);
+      g.fillStyle = v === 'W' ? '#d7192a' : v === '6' ? '#ffc526' : v === '4' ? '#49d86a' : v === '•' ? '#e8e8e8' : '#9fd0ff'; g.fill();
+      g.lineWidth = 3; g.strokeStyle = '#fff6df'; g.stroke();
+      g.fillStyle = v === 'W' ? '#fff' : '#13214a'; g.font = '900 22px "Segoe UI", system-ui, sans-serif'; g.fillText(v === '•' ? '·' : v, x, 298);
+    });
+    g.fillStyle = '#cfe3c8'; g.font = '700 20px "Segoe UI", system-ui, sans-serif';
+    g.fillText('Same balls for everyone today. Can you beat it?', 360, 356);
+    return c.toDataURL('image/png');
+  }
+
+  private async shareCard(url: string, runs: number): Promise<void> {
+    const text = `I scored ${runs} in today's Sloggers daily challenge. Can you beat it?`;
+    try {
+      const blob = await (await fetch(url)).blob();
+      const file = new File([blob], `sloggers-daily-${today().key}.png`, { type: 'image/png' });
+      const nav = navigator as Navigator & { canShare?: (d: unknown) => boolean };
+      if (nav.share && nav.canShare?.({ files: [file] })) { await nav.share({ files: [file], text }); return; }
+      if (nav.share) { await nav.share({ text }); return; }
+    } catch { /* fall through to saving it */ }
+    try {
+      const a = document.createElement('a'); a.href = url; a.download = `sloggers-daily-${today().key}.png`; document.body.append(a); a.click(); a.remove();
+      this.bonus('SCORE CARD SAVED');
+    } catch { this.bonus('TAKE A SCREENSHOT TO SHARE'); }
   }
 
   private resume(): void { this.game.pause(false); this.show('none'); }
@@ -265,7 +404,7 @@ export class UI implements UIHooks {
     if (this.current === 'none') return;
     const it = this.items();
     const cur = it[this.focus];
-    const across = this.current === 'pick' && cur?.classList.contains('card');
+    const across = (this.current === 'pick' || this.current === 'modes') && cur?.classList.contains('card');
     if (d === 'up' || (d === 'left' && across)) this.setFocus(this.focus - 1);
     else if (d === 'down' || (d === 'right' && across)) this.setFocus(this.focus + 1);
     else if ((d === 'left' || d === 'right') && cur?.classList.contains('opt')) (cur as unknown as { change: (n: number) => void }).change(d === 'left' ? -1 : 1);
@@ -274,7 +413,8 @@ export class UI implements UIHooks {
       this.audio.play('tick', 1);
       if (this.current === 'pause') this.resume();
       else if (this.current === 'settings') this.show(this.back);
-      else if (this.current === 'pick' || this.current === 'howto' || this.current === 'shop') this.show('title');
+      else if (this.current === 'pick') this.show('modes');
+      else if (this.current === 'modes' || this.current === 'howto' || this.current === 'shop') this.show('title');
       else if (this.current === 'results') { this.game.toMenu(); this.show('title'); }
     }
   }
@@ -286,15 +426,17 @@ export class UI implements UIHooks {
     const playing = g.phase !== 'menu';
     this.hudEl.classList.toggle('on', playing && !!s);
     if (!s) return;
-    const chips = Array.from({ length: g.bowler.balls }, (_, i) => {
-      const v = s.log[i];
+    const perOver = g.mode === 'endless' || g.mode === 'smash';
+    const from = perOver && s.log.length ? Math.floor((s.log.length - 1) / 6) * 6 : 0;
+    const chips = Array.from({ length: perOver ? 6 : g.rules.balls }, (_, i) => {
+      const v = s.log[from + i];
       const cls = v === undefined ? '' : v === 'W' ? 'w' : v === '6' ? 's' : v === '4' ? 'f' : v === '•' ? 'd' : 'r';
       return `<i class="${cls}">${v === undefined ? '' : v}</i>`;
     }).join('');
     const segs = Array.from({ length: COMBO_MAX }, (_, i) => `<i class="${i < g.combo ? 'on' : ''}"></i>`).join('');
     this.hudEl.innerHTML = `
-      <div class="score"><div class="runs">${s.runs}<small>/${s.wkts}</small></div><div class="need">${g.needText}</div></div>
-      <div class="mid"><div class="vs">${g.bowler.name}${g.angry > 0 ? ' <span class="angry">ANGRY!</span>' : ''}</div><div class="chips">${chips}</div></div>
+      <div class="score ${g.mode === 'smash' && g.smashLeft <= 10 ? 'hurry' : ''}"><div class="runs">${s.runs}${g.mode === 'smash' ? '<small> PTS</small>' : `<small>/${s.wkts}</small>`}</div><div class="need">${g.needText}</div></div>
+      <div class="mid"><div class="vs">${g.mode === 'duo' ? `P${g.duo.player} · ` : ''}${g.bowler.name}${g.angry > 0 ? ' <span class="angry">ANGRY!</span>' : ''}</div><div class="chips">${chips}</div></div>
       <div class="right"><button class="pause-btn" aria-label="Pause"></button><div class="coins"><span class="coin"></span>${g.coinsTotal + s.coins}</div></div>
       <div class="combo ${g.superReady ? 'ready' : ''}"><div class="combo-label">${g.superReady ? 'SUPER SHOT READY!' : 'COMBO'}</div><div class="segs">${segs}</div></div>`;
     this.hudEl.querySelector('.pause-btn')!.addEventListener('click', () => this.pauseKey());
@@ -321,7 +463,36 @@ export class UI implements UIHooks {
     setTimeout(() => this.introEl.classList.remove('show'), 3000);
   }
 
-  results(s: MatchStats): void { this.show('results', s); }
+  /** 0.11.0 walk-outs: a fighting-game name card as the bowler reaches the mark. */
+  walkout(b: BowlerDef | null, ground = '', info = ''): void {
+    if (!b) { this.introEl.classList.remove('show'); return; }
+    const rt = RATINGS[b.id] ?? [3, 3, 3];
+    const bar = (label: string, n: number) => `<div class="wo-stat"><span>${label}</span><i>${[0, 1, 2, 3, 4].map(k => `<b class="${k < n ? 'on' : ''}"></b>`).join('')}</i></div>`;
+    const missions = this.game.mode === 'match' ? `<div class="ic-missions">${MISSIONS[b.id].map(m => `<span>★ ${m.text}</span>`).join('')}</div>` : '';
+    this.introEl.innerHTML = `<div class="wo-band ${b.id}"><div class="wo-top">${b.boss ? 'BOSS BOWLER' : b.title.toUpperCase()}<span class="wo-vs">VS YOU</span></div><div class="wo-name">${b.name}</div></div>
+      <div class="wo-body"><div class="wo-stats">${bar('PACE', rt[0])}${bar('SPIN', rt[1])}${bar('TRICKS', rt[2])}</div><div class="wo-side"><div class="ic-ground">${ground}</div><div class="ic-trick">${b.trick}</div></div></div>
+      <div class="ic-chase">${info}</div>${missions}`;
+    this.introEl.className = 'introcard walkout';
+    void this.introEl.offsetWidth; this.introEl.classList.add('show');
+    clearTimeout((this.introEl as unknown as { _t: number })._t);
+    (this.introEl as unknown as { _t: number })._t = window.setTimeout(() => this.introEl.classList.remove('show'), 6000);
+  }
+
+  /** 0.11.0 TV-style score bar between balls: over, the chase or the mode, rates, the last six balls. */
+  tvbar(g: Game | null): void {
+    if (!g || !g.stats || g.phase === 'menu') { this.tvEl.classList.remove('on'); return; }
+    const s = g.stats, R = g.rules;
+    const overs = `${Math.floor(s.balls / 6)}.${s.balls % 6}`;
+    const rr = s.balls ? (s.runs / (s.balls / 6)).toFixed(2) : '0.00';
+    const left = isFinite(R.balls) ? R.balls - s.balls : 0, need = R.target - s.runs;
+    const req = R.target > 0 && left > 0 ? (need / (left / 6)).toFixed(2) : '';
+    const last = s.log.slice(-6).map(v => `<i class="${v === 'W' ? 'w' : v === '6' ? 's' : v === '4' ? 'f' : v === '•' ? 'd' : 'r'}">${v === '•' ? '·' : v}</i>`).join('');
+    const mid = g.mode === 'smash' ? `<b>${Math.ceil(g.smashLeft)}s</b> LEFT · <b>x${g.mult}</b> MULTIPLIER` : `${g.needText}`;
+    this.tvEl.innerHTML = `<div class="tv-bowler ${g.bowler.id}"><span>${g.bowler.name}</span></div><div class="tv-over">OVER <b>${overs}</b></div><div class="tv-mid">${mid}</div><div class="tv-rate">${g.mode === 'smash' ? `${s.smashes} SMASHED` : `RR <b>${rr}</b>${req ? ` · REQ <b>${req}</b>` : ''}`}</div><div class="tv-last">${last}</div>`;
+    this.tvEl.classList.add('on');
+  }
+
+  results(s: MatchStats): void { this.show(s.mode === 'duo' && s.player === 1 ? 'pass' : 'results', s); }
 
   shot(label: string, charge: number, step: number): void {
     const k = `${label}|${Math.round(charge * 20)}|${step}`;

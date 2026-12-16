@@ -14,6 +14,15 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.11.0 (16 Dec 2026): new ways to play, night matches, walk-outs, TV graphics, ball-cam
+Philip asked for every idea on the 21:28 list except the Christmas look (world tour = 0.12.0).
+- src/modes.ts: PLAY -> "How do you want to play?" (modes screen). WORLD TOUR (the old match), ENDLESS (1 wicket, bowlers rotate each over, pace +4%/over to x1.36, best saved), TARGET SMASH (60 s, lit target with a gold beacon, multiplier on boundaries/smashes, out = -5 s, clock stops between balls), DAILY CHALLENGE (seeded by date: same bowler + 6 balls for everyone, 2 wickets, share card canvas + navigator.share fallback to download), 2 PLAYERS (same seeded over each, pass screen, side-by-side result). Save: best.{endless,smash}, daily.{date,best,tries,log}.
+- Night: Settings "Match time" DAY / DAY OR NIGHT (34%) / NIGHT; ?night ?day. scenery.nightRig floodlight masts on non-stadium grounds; fx.fireworks on sixes at night.
+- Walk-out: bowler walks in from WALK_FROM to the mark (WALK_T 2.4 s), then poses; card with ratings/ground/trick/target, left side in landscape. Press skips.
+- TV bar (ui.tvbar) after ball 1: bowler chip, over, need/RR, last 6 balls. Wagon wheel on results (shots[] in stats).
+- Ball-cam: angled sixes past ~60 m from FIELD_CENTRE, high into stands, perfect or super, not into a target or the sightscreen: world.borrowFan moves the nearest fan to the landing spot (6 s), slow-mo cam behind the ball then on the fan; 50% crowd catch, else drink spill (fx.splash).
+- Test params: ?mode=match|endless|smash|daily|duo with ?autostart, ?bot=slogaim (slog, aim left/right).
+
 ## 0.10.3 (16 Dec 2026): Nana eased ~25%
 Philip: "Players have reported the last boss is too hard, tune her down in difficulty about 25%".
 - physics.ts: target 32 -> 26; normal pace 22-26 -> 20-23 m/s; wobble 0.32 -> 0.24 (angry 0.45 -> 0.34), wobble pace

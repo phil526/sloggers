@@ -22,7 +22,7 @@ const SHARD = tex((g, s) => { g.fillStyle = 'rgba(210,240,255,0.95)'; g.beginPat
 const RING = tex((g, s) => { g.strokeStyle = '#ffd25a'; g.lineWidth = s * 0.07; g.beginPath(); g.arc(s / 2, s / 2, s * 0.4, 0, Math.PI * 2); g.stroke(); g.strokeStyle = 'rgba(255,246,200,0.8)'; g.lineWidth = s * 0.025; g.stroke(); }, 128);
 const SQUARE = tex((g, s) => { g.fillStyle = '#fff'; g.fillRect(s * 0.2, s * 0.3, s * 0.6, s * 0.4); });
 
-type Kind = 'star' | 'flame' | 'dust' | 'shard' | 'confetti' | 'smoke' | 'chip' | 'ring';
+type Kind = 'star' | 'flame' | 'dust' | 'shard' | 'confetti' | 'smoke' | 'chip' | 'ring' | 'spark' | 'drop';
 /** How the ball's trail looks after a hit (0.7.0): a cream wisp off an edge, gold off a good hit, bright gold
  *  with sparkles off a perfect one, a long fiery comet off a SUPER shot. Never white speed lines. */
 export type TrailKind = 'edge' | 'good' | 'perfect' | 'super' | 'plain';
@@ -42,13 +42,15 @@ export class FX {
   private trailMax = 1.8;
   private trailA = 0.55;
   private sparkle = 0;
+  private bursts: { at: THREE.Vector3; wait: number; col: number }[] = [];
+  private sparkMats = new Map<number, THREE.SpriteMaterial>();
   private sparkleT = 0;
 
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
     const m = (map: THREE.Texture, additive = false, color = 0xffffff) => new THREE.SpriteMaterial({ map, color, transparent: true, depthWrite: false, blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending });
     this.mats = {
-      ring: m(RING, true), star: m(STAR), flame: m(PUFF, false, 0xff7a1a), dust: m(PUFF, false, 0xd8c08a), shard: m(SHARD), confetti: m(SQUARE), smoke: m(PUFF, false, 0x777777), chip: m(SQUARE, false, 0xf2e6c8),
+      ring: m(RING, true), star: m(STAR), flame: m(PUFF, false, 0xff7a1a), dust: m(PUFF, false, 0xd8c08a), shard: m(SHARD), confetti: m(SQUARE), smoke: m(PUFF, false, 0x777777), chip: m(SQUARE, false, 0xf2e6c8), spark: m(PUFF, true), drop: m(PUFF, false, 0xf0b23a),
     };
     for (let i = 0; i < 360; i++) {
       const sp = new THREE.Sprite(this.mats.star); sp.visible = false; this.group.add(sp);
@@ -129,6 +131,35 @@ export class FX {
     for (let i = 0; i < n; i++) this.spawn('confetti', at.clone().add(new THREE.Vector3((Math.random() - 0.5) * 8, Math.random() * 3, (Math.random() - 0.5) * 4)), new THREE.Vector3((Math.random() - 0.5) * 6, 4 + Math.random() * 6, (Math.random() - 0.5) * 6), 2.6, 0.12 + Math.random() * 0.06, 4, 0, cols[i % cols.length]);
   }
 
+
+  /** 0.11.0 night matches: fireworks over the ground after a six. A few bursts in the club's colours, staggered. */
+  fireworks(at: THREE.Vector3, n = 4): void {
+    const cols = [0xffc526, 0xff4a6a, 0x5ac8ff, 0x8cff6a, 0xd78cff];
+    for (let i = 0; i < n; i++) {
+      const p = at.clone().add(new THREE.Vector3((Math.random() - 0.5) * 30, 26 + Math.random() * 14, (Math.random() - 0.5) * 16));
+      this.bursts.push({ at: p, wait: i * 0.38 + Math.random() * 0.15, col: cols[(i + Math.floor(Math.random() * 5)) % cols.length] });
+    }
+  }
+  private burst(at: THREE.Vector3, col: number): void {
+    let mat = this.sparkMats.get(col);
+    if (!mat) { mat = this.mats.spark.clone(); mat.color.set(col); this.sparkMats.set(col, mat); }
+    const n = 46;
+    for (let i = 0; i < n; i++) {
+      const p = this.pool.find(q => q.age >= q.life) ?? this.pool[0];
+      const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = Math.sqrt(1 - u * u);
+      p.kind = 'spark'; p.age = 0; p.life = 1.3 + Math.random() * 0.5; p.size = 0.9; p.grow = -0.6; p.grav = 3; p.spin = 0;
+      p.vel.set(r * Math.cos(a), u, r * Math.sin(a)).multiplyScalar(9 + Math.random() * 2);
+      p.sp.material = mat; p.sp.position.copy(at); p.sp.visible = true; p.sp.scale.setScalar(p.size);
+    }
+    // a white-gold flash at the heart of each burst (small: no big white bursts)
+    this.spawn('spark', at, new THREE.Vector3(), 0.25, 5, 0, -0.5, 0xfff0c0);
+  }
+
+  /** 0.11.0 big-six ball-cam: a fan's drink goes everywhere. */
+  splash(at: THREE.Vector3): void {
+    for (let i = 0; i < 30; i++) this.spawn('drop', at, new THREE.Vector3((Math.random() - 0.5) * 3.5, 2 + Math.random() * 3, (Math.random() - 0.5) * 3.5), 0.9, 0.09 + Math.random() * 0.07, 9, 0, i % 4 ? 0xf0b23a : 0xfff6e0);
+  }
+
   /** Pick the trail's look for the coming flight. */
   setTrail(k: TrailKind): void {
     const L: Record<TrailKind, [number, number, number, number, number, number, number]> = {
@@ -169,11 +200,13 @@ export class FX {
   clearTrail(): void { this.trailPts.length = 0; }
 
   update(dt: number, camera: THREE.Camera): void {
+    for (let i = this.bursts.length - 1; i >= 0; i--) { const b = this.bursts[i]; if ((b.wait -= dt) <= 0) { this.burst(b.at, b.col); this.bursts.splice(i, 1); } }
     for (const p of this.pool) {
       if (p.age >= p.life) { if (p.sp.visible) p.sp.visible = false; continue; }
       p.age += dt;
       p.vel.y -= p.grav * dt;
       if (p.kind === 'confetti') p.vel.multiplyScalar(1 - dt * 1.8);
+      else if (p.kind === 'spark') p.vel.multiplyScalar(1 - dt * 1.6);
       p.sp.position.addScaledVector(p.vel, dt);
       if (p.sp.position.y < 0.02 && p.grav > 0) { p.sp.position.y = 0.02; p.vel.set(0, 0, 0); }
       const k = p.age / p.life;
