@@ -14,6 +14,11 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.10.3 (16 Dec 2026): Nana eased ~25%
+Philip: "Players have reported the last boss is too hard, tune her down in difficulty about 25%".
+- physics.ts: target 32 -> 26; normal pace 22-26 -> 20-23 m/s; wobble 0.32 -> 0.24 (angry 0.45 -> 0.34), wobble pace
+  20 -> 18.5; sneaky fast one every 5th ball (was 4th) at 31 m/s (was 37), angry sneaky chance 0.35 -> 0.25.
+
 ## 0.10.2 (12 Dec 2026): bowlers clear of the umpire
 Philip: "Ravi still walks through the umpire. He needs to be further to the right when he's about to throw the ball."
 - physics.ts REL_X is per bowler (ravi 0.8..1.05, tilly 0.65..0.9, nana 0.55..0.8; base releases 0.9 / 0.75 / 0.65),
