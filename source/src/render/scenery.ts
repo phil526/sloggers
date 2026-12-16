@@ -159,6 +159,7 @@ export class Scenery {
     this.buildVillage();
     this.buildSeaside();
     this.buildStadium();
+    this.buildNightRig();
     this.buildLife();
     this.buildBirds();
     this.buildBunting();
@@ -278,30 +279,43 @@ export class Scenery {
       const m = this.mesh('SLG_Stand', round(a, BOUNDARY_R + 22), 1);
       if (m) { m.scale.x = 0.62; g.add(m); }
     }
-    for (const a of [-40, 40, -140, 140]) {
-      const m = this.mesh('SLG_Floodlight', round(a, BOUNDARY_R + 34), 1.1);
-      if (!m) continue;
-      g.add(m);
-      // the lamps glow: a halo sprite at the top of each mast
-      const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: canvasTex(64, 64, c => { const gr = c.createRadialGradient(32, 32, 2, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,230,1)'); gr.addColorStop(0.3, 'rgba(255,245,215,0.5)'); gr.addColorStop(1, 'rgba(255,245,215,0)'); c.fillStyle = gr; c.fillRect(0, 0, 64, 64); }), transparent: true, depthWrite: false, fog: false }));
-      halo.position.copy(m.position).add(new THREE.Vector3(0, 35, 0)); halo.scale.setScalar(22);
-      g.add(halo); this.floodLamps.push(halo as unknown as THREE.Mesh);
-      // 0.7.0 bloom: a wide soft glow round each lamp and a faint beam of light down onto the field
-      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: halo.material.map, color: 0xbfd4ff, transparent: true, opacity: 0.35, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
-      glow.position.copy(halo.position); glow.scale.setScalar(70);
-      g.add(glow); this.floodLamps.push(glow as unknown as THREE.Mesh);
-      const top = halo.position.clone(), aim = new THREE.Vector3(FIELD_CENTRE.x * 0.5 + top.x * 0.15, 0, FIELD_CENTRE.z * 0.5 + top.z * 0.15);
-      const len = top.distanceTo(aim);
-      const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 22, len, 24, 1, true), this.beamMat ??= new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
-        vertexShader: 'varying float vY; varying vec3 vN; varying vec3 vV; void main() { vY = uv.y; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
-        fragmentShader: 'varying float vY; varying vec3 vN; varying vec3 vV; void main() { float side = pow(abs(dot(vN, vV)), 1.5); float a = vY * vY * 0.07 * side; gl_FragColor = vec4(vec3(0.85, 0.9, 1.0) * a, 1.0); }',
-      }));
-      beam.position.copy(top).add(aim).multiplyScalar(0.5);
-      beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), top.clone().sub(aim).normalize());
-      g.add(beam); this.floodLamps.push(beam);
-    }
+    for (const a of [-40, 40, -140, 140]) this.floodlight(g, a, BOUNDARY_R + 34, 1.1);
   }
+
+  /** A floodlight mast with its glowing lamps and a faint beam (the lamps only show after dark). */
+  private floodlight(g: THREE.Group, a: number, r: number, scale: number): void {
+    const m = this.mesh('SLG_Floodlight', round(a, r), scale);
+    if (!m) return;
+    g.add(m);
+    // the lamps glow: a halo sprite at the top of each mast
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: canvasTex(64, 64, c => { const gr = c.createRadialGradient(32, 32, 2, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,230,1)'); gr.addColorStop(0.3, 'rgba(255,245,215,0.5)'); gr.addColorStop(1, 'rgba(255,245,215,0)'); c.fillStyle = gr; c.fillRect(0, 0, 64, 64); }), transparent: true, depthWrite: false, fog: false }));
+    halo.position.copy(m.position).add(new THREE.Vector3(0, 35 * scale / 1.1, 0)); halo.scale.setScalar(22);
+    g.add(halo); this.floodLamps.push(halo as unknown as THREE.Mesh);
+    // 0.7.0 bloom: a wide soft glow round each lamp and a faint beam of light down onto the field
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: halo.material.map, color: 0xbfd4ff, transparent: true, opacity: 0.35, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
+    glow.position.copy(halo.position); glow.scale.setScalar(70);
+    g.add(glow); this.floodLamps.push(glow as unknown as THREE.Mesh);
+    const top = halo.position.clone(), aim = new THREE.Vector3(FIELD_CENTRE.x * 0.5 + top.x * 0.15, 0, FIELD_CENTRE.z * 0.5 + top.z * 0.15);
+    const len = top.distanceTo(aim);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 22, len, 24, 1, true), this.beamMat ??= new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      vertexShader: 'varying float vY; varying vec3 vN; varying vec3 vV; void main() { vY = uv.y; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
+      fragmentShader: 'varying float vY; varying vec3 vN; varying vec3 vV; void main() { float side = pow(abs(dot(vN, vV)), 1.5); float a = vY * vY * 0.07 * side; gl_FragColor = vec4(vec3(0.85, 0.9, 1.0) * a, 1.0); }',
+    }));
+    beam.position.copy(top).add(aim).multiplyScalar(0.5);
+    beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), top.clone().sub(aim).normalize());
+    g.add(beam); this.floodLamps.push(beam);
+  }
+
+  /** 0.11.0 night matches: masts for the village and the seaside, shown only when a match there is played at night. */
+  readonly nightRig = new THREE.Group();
+  night = false;
+  private buildNightRig(): void {
+    this.host.scene.add(this.nightRig);
+    for (const a of [-48, 48, -132, 132]) this.floodlight(this.nightRig, a, BOUNDARY_R + 24, 0.85);
+    this.nightRig.visible = false;
+  }
+  setNight(on: boolean): void { this.night = on; this.nightRig.visible = on && this.ground !== 'stadium'; }
 
   /** Life beyond the rope, at every ground: picnics, deckchairs, a dog, kids having their own game, an ice-cream van. */
   private buildLife(): void {
@@ -470,6 +484,7 @@ export class Scenery {
   setGround(id: GroundId): void {
     this.ground = id;
     for (const [k, g] of Object.entries(this.groups)) g.visible = k === id;
+    this.nightRig.visible = this.night && id !== 'stadium';
     this.countryside.visible = id !== 'stadium';
     // by the sea: no trees or hills in the way of the view out past the bowler
     for (const o of this.countryside.children) {
@@ -486,7 +501,7 @@ export class Scenery {
   /** k: how far through the innings (0 first ball .. 1 last), for the light. */
   setTime(k: number): void {
     this.lastK = k;
-    const [a, b] = GROUND_TIMES[this.ground];
+    const [a, b] = this.night && this.ground !== 'stadium' ? ['night', 'night'] : GROUND_TIMES[this.ground];
     const A = LOOKS[a], B = LOOKS[b];
     const L = this.look;
     const num = (x: keyof Look) => (A[x] as number) + ((B[x] as number) - (A[x] as number)) * k;
@@ -524,6 +539,9 @@ export class Scenery {
     RIM.strength.value = (0.5 + 0.25 * L.night) * (1 - w * 0.4);
     document.documentElement.dataset.ground = this.ground;
   }
+
+  /** Dark enough for floodlights (and fireworks). */
+  get dark(): boolean { return this.look.night > 0.5; }
 
   /** Light again at the same time of day (after the weather changes). */
   refresh(): void { this.setTime(this.lastK); }

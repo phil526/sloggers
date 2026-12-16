@@ -19,6 +19,7 @@ import { personaIdle } from './render/idles';
 import { motions } from './render/motions';
 import { Cast, faceDir, type FielderView } from './render/cast';
 import { GROUND_NAME, type GroundId } from './render/scenery';
+import { type ModeId, type Rules, rulesFor, planOver, today, dailyBowler, SMASH_TIME, SMASH_OUT_COST, ENDLESS_PACE_STEP, ENDLESS_PACE_MAX } from './modes';
 
 /** Which ground each bowler plays at. */
 export const GROUND_OF: Record<BowlerDef['id'], GroundId> = { ravi: 'seaside', tilly: 'village', nana: 'stadium' };
@@ -42,6 +43,9 @@ export interface MatchStats {
   fours: number; sixes: number; smashes: number; perfects: number; bestCombo: number; supers: number;
   coins: number; won: boolean;
   log: string[];
+  /** 0.11.0: where each scoring shot went (for the wagon wheel), the mode, and a new best in it. */
+  shots: { x: number; z: number; runs: number }[];
+  mode: ModeId; newBest: boolean; player: 1 | 2;
 }
 
 export interface UIHooks {
@@ -63,6 +67,10 @@ export interface UIHooks {
   /** Last-ball drama banner (null hides it). */
   drama(text: string | null): void;
   mission(text: string): void;
+  /** 0.11.0: the walk-out name card (after the bowler reaches the mark). */
+  walkout(b: BowlerDef | null, ground?: string, info?: string): void;
+  /** 0.11.0: the TV-style score bar between balls (null hides it). */
+  tvbar(g: Game | null): void;
 }
 
 /** How the bowler's hand glows just before the ball is let go: the tell. */
@@ -88,7 +96,9 @@ const toV = (p: V3, out = new THREE.Vector3()) => out.set(p.x, p.y, p.z);
 const BAT_CAM = new THREE.Vector3(0.45, 1.95, 2.7);
 const BAT_LOOK = new THREE.Vector3(-0.15, 0.35, -12);
 const DRAMA_CAM = new THREE.Vector3(0.15, 1.75, 1.35);
-const REL0 = v3(0.9, 2.2, -18.6);           // a release point before the first ball is bowled
+const REL0 = v3(0.9, 2.2, -18.6);
+const WALK_T = 2.4, INTRO_T = 4.7;
+const WALK_FROM = [2.6, -6] as const;          // where the walk-out starts, from the mark              // 0.11.0 walk-out: walking to the mark, then the name card and pose           // a release point before the first ball is bowled
 const DRAMA_LOOK = new THREE.Vector3(-0.3, 1.0, -14);
 
 /** A kit colour swap on the batter's texture: navy pixels take the trim colour, cream ones the whites. */
@@ -167,6 +177,21 @@ export class Game {
   phaseT = 0;
   ballNo = 0;
   needText = '';
+  // 0.11.0 modes
+  mode: ModeId = 'match';
+  rules: Rules = { target: 24, balls: 12, wickets: 3 };
+  private plan: Delivery[] | null = null;
+  private paceUp = 1;
+  smashLeft = 0; mult = 1;
+  private lit: Target | null = null;
+  private beacon!: THREE.Sprite;
+  duo: { p1: MatchStats | null; seed: number; player: 1 | 2 } = { p1: null, seed: 0, player: 1 };
+  /** Night matches (0.11.0): 'day', 'night' or 'mix' (about one match in three at night). */
+  nightPref: 'day' | 'night' | 'mix' = 'mix';
+  private walkCard = false;
+  private camSnapNext = false;
+  private bigSix = false; private fanAt: THREE.Vector3 | null = null;
+  get over(): number { return this.stats ? Math.floor(Math.max(0, this.stats.balls - 1) / 6) : 0; }
 
   readonly rig: BatterRig;
   readonly cast: Cast;
@@ -200,7 +225,7 @@ export class Game {
   private bowled = false;
   private stumpFly: { m: THREE.Object3D; v: THREE.Vector3; spin: THREE.Vector3 }[] = [];
   private shake = 0;
-  private camMode: 'menu' | 'intro' | 'bat' | 'follow' | 'six' | 'replay' = 'menu';
+  private camMode: 'menu' | 'intro' | 'bat' | 'follow' | 'six' | 'ballcam' | 'replay' = 'menu';
   /** The best shot of the match, for the replay at the end. */
   private best: { hp: HitPlay; score: number; super: boolean } | null = null;
   private ducked = false;
@@ -254,6 +279,15 @@ export class Game {
     this.tell.visible = false;
     this.tell.renderOrder = 5;
     world.scene.add(this.tell);
+    // 0.11.0 Target Smash: a bobbing gold arrow over the lit target
+    const bc = document.createElement('canvas'); bc.width = bc.height = 128;
+    const bg = bc.getContext('2d')!;
+    bg.fillStyle = '#ffc526'; bg.strokeStyle = '#7a3e00'; bg.lineWidth = 8; bg.lineJoin = 'round';
+    bg.beginPath(); bg.moveTo(40, 8); bg.lineTo(88, 8); bg.lineTo(88, 62); bg.lineTo(116, 62); bg.lineTo(64, 120); bg.lineTo(12, 62); bg.lineTo(40, 62); bg.closePath(); bg.fill(); bg.stroke();
+    const bt = new THREE.CanvasTexture(bc); bt.colorSpace = THREE.SRGBColorSpace;
+    this.beacon = new THREE.Sprite(new THREE.SpriteMaterial({ map: bt, transparent: true, depthWrite: false, depthTest: false, fog: false, toneMapped: false }));
+    this.beacon.scale.setScalar(5); this.beacon.visible = false; this.beacon.renderOrder = 6;
+    world.scene.add(this.beacon);
     this.applyLook();
     this.toMenu();
   }
@@ -264,6 +298,8 @@ export class Game {
     this.phase = 'menu'; this.camMode = 'menu'; this.input.enabled = false; this.paused = false;
     this.input.dropSlog(); this.charge.on = false; this.tell.visible = false;
     this.setDrama(false); this.ui.runPrompt(null); this.ui.sixcam(false); this.ui.replay(false);
+    this.beacon.visible = false; this.ui.tvbar(null);
+    this.world.scenery.setNight(false);
     this.world.setGround('village'); this.world.setWeather('sun'); this.world.scenery.setTime(0.2); this.world.scenery.clearMarks();
     this.audio.setScene('village', 'menu');
     this.bowlerP = this.cast.showBowler(null);
@@ -276,14 +312,24 @@ export class Game {
     this.fx.clearTrail();
   }
 
-  start(id: BowlerDef['id']): void {
+  /** Start a match. `mode` picks the way to play (0.11.0); `chase` is player 2's target in a 2-player game. */
+  start(id: BowlerDef['id'], mode: ModeId = 'match', chase = 0): void {
+    this.mode = mode;
+    if (mode === 'endless') id = 'ravi';
+    if (mode === 'smash') id = 'tilly';
+    if (mode === 'daily') id = dailyBowler().id;
     this.bowler = BOWLERS.find(b => b.id === id) ?? BOWLERS[0];
-    this.stats = { bowler: this.bowler, runs: 0, wkts: 0, balls: 0, fours: 0, sixes: 0, smashes: 0, perfects: 0, bestCombo: 0, supers: 0, coins: 0, won: false, log: [] };
+    this.rules = rulesFor(mode, this.bowler, chase);
+    this.paceUp = 1; this.mult = 1; this.smashLeft = mode === 'smash' ? SMASH_TIME : 0; this.lit = null; this.beacon.visible = false;
+    if (mode === 'daily') this.plan = planOver(this.bowler.id, today().seed, 0.9);
+    else if (mode === 'duo') { if (chase === 0) { this.duo = { p1: null, seed: 1 + Math.floor(Math.random() * 1e6), player: 1 }; } else this.duo.player = 2; this.plan = planOver(this.bowler.id, this.duo.seed, this.ease); }
+    else this.plan = null;
+    this.stats = { bowler: this.bowler, runs: 0, wkts: 0, balls: 0, fours: 0, sixes: 0, smashes: 0, perfects: 0, bestCombo: 0, supers: 0, coins: 0, won: false, log: [], shots: [], mode, newBest: false, player: mode === 'duo' ? this.duo.player : 1 };
     this.combo = 0; this.superReady = false; this.ballNo = 0;
     this.tally = newTally(); this.missionsDone = [false, false, false];
     this.angry = 0; this.temper = 0; this.lifeUsed = false; this.setDrama(false);
     const q = new URLSearchParams(location.search);
-    this.dogBall = q.has('dog') ? 1 : q.has('test') ? -1 : 3 + Math.floor(Math.random() * Math.max(1, this.bowler.balls - 6));
+    this.dogBall = q.has('dog') ? 1 : q.has('test') ? -1 : 3 + Math.floor(Math.random() * Math.max(1, (isFinite(this.rules.balls) ? this.rules.balls : 18) - 6));
     this.heat.fill(0); this.heatAir.fill(0); this.covered.fill(0);
     for (const f of this.cast.fielders) f.home.set(f.data.pos.x, 0, f.data.pos.z);
     this.applyLook();
@@ -296,24 +342,61 @@ export class Game {
     this.camMode = 'intro';
     this.placeBowler(0);
     this.paintRunUp();
+    // night matches (0.11.0): Ravi's and Tilly's grounds under floodlights now and then (the stadium is always lit)
+    const night = this.nightPref === 'night' || q.has('night') || (this.nightPref === 'mix' && !q.has('day') && this.rand() < 0.34);
+    this.world.scenery.setNight(GROUND_OF[this.bowler.id] !== 'stadium' && night);
     this.world.setGround(GROUND_OF[this.bowler.id]);
     this.world.setWeather(pickWeather(GROUND_OF[this.bowler.id]));
     this.audio.setScene(GROUND_OF[this.bowler.id], this.bowler.id === 'nana' ? 'boss' : 'match');
     this.world.scenery.setTime(0); this.world.scenery.clearMarks();
     this.best = null; this.replayDone = false;
-    this.ui.intro(this.bowler, GROUND_NAME[GROUND_OF[this.bowler.id]]);
+    this.walkCard = false;
+    this.camSnapNext = true;
+    this.input.enabled = true;                // a press skips the walk-out
     this.updateScore();
     this.audio.play('applause', 0.5);
+  }
+
+  /** Player 2's turn in a 2-player game: the same over, chasing player 1's score. */
+  startDuo2(): void {
+    if (!this.duo.p1) return;
+    this.start(this.duo.p1.bowler.id, 'duo', this.duo.p1.runs + 1);
+  }
+
+  /** What the walk-out card says under the name. */
+  private modeInfo(): string {
+    const R = this.rules;
+    switch (this.mode) {
+      case 'endless': return `ENDLESS · BAT UNTIL YOU'RE OUT · BEST ${this.save.best.endless}`;
+      case 'smash': return `TARGET SMASH · ${SMASH_TIME} SECONDS · HIT THE LIT TARGET · BEST ${this.save.best.smash}`;
+      case 'daily': return `DAILY CHALLENGE ${today().key} · ONE OVER, 2 WICKETS${this.save.daily.date === today().key && this.save.daily.best >= 0 ? ` · YOUR BEST ${this.save.daily.best}` : ''}`;
+      case 'duo': return this.duo.player === 1 ? 'PLAYER 1 · ONE OVER, 2 WICKETS · SET A SCORE' : `PLAYER 2 · NEED ${R.target} OFF 6 TO WIN`;
+      default: return `CHASE ${R.target} OFF ${R.balls} BALLS`;
+    }
   }
 
   private setPhase(p: Phase): void { this.phase = p; this.phaseT = 0; this.ui.hud(this); }
 
   private nextBall(): void {
     const s = this.stats;
-    if (s.runs >= this.bowler.target) return this.finish(true);
-    if (s.wkts >= this.bowler.wickets || s.balls >= this.bowler.balls) return this.finish(false);
+    const R = this.rules;
+    if (R.target > 0 && s.runs >= R.target) return this.finish(true);
+    if (this.mode === 'smash') { if (this.smashLeft <= 0) return this.finish(true); }
+    else if (s.wkts >= R.wickets || s.balls >= R.balls) return this.finish(R.target <= 0);
+    // endless (0.11.0): a new bowler every over, and the pace creeps up
+    if (this.mode === 'endless' && s.balls > 0 && s.balls % 6 === 0) {
+      const o = s.balls / 6, next = BOWLERS[o % BOWLERS.length];
+      this.paceUp = Math.min(ENDLESS_PACE_MAX, 1 + o * ENDLESS_PACE_STEP);
+      if (next.id !== this.bowler.id) {
+        this.bowler = next; this.angry = 0; this.temper = 0;
+        this.bowlerP = this.cast.showBowler(next.id);
+        this.paintRunUp();
+      }
+      this.ui.bonus(`OVER ${o + 1}: ${next.name} · PACE UP!`);
+      this.audio.play('applause', 0.4);
+    }
     if (this.angry > 0 && --this.angry === 0) this.ui.call(MOOD[this.bowler.id][1]);
-    this.d = bowl(this.bowler.id, this.ballNo, this.rand, this.ease, this.angry > 0);
+    this.d = this.plan ? structuredClone(this.plan[Math.min(this.ballNo, this.plan.length - 1)]) : bowl(this.bowler.id, this.ballNo, this.rand, this.ease * this.paceUp, this.angry > 0);
     this.f = fly(this.d);
     this.fx.setTrail(this.d.fire ? 'super' : 'plain');
     this.cT = this.f.contactT; this.cP = this.f.contact;
@@ -330,10 +413,11 @@ export class Game {
     for (const f of this.cast.fielders) { f.mode = 'idle'; if (f.pos.distanceTo(f.home) > 14) f.pos.copy(f.home); }
     const moved = this.moveField();
     // last-ball drama: the final ball, or a close finish
-    const left = this.bowler.balls - s.balls, need = this.bowler.target - s.runs;
-    const close = left === 1 || (left <= 2 && need <= 8) || (s.wkts === this.bowler.wickets - 1 && need <= 6 && left <= 3);
+    const left = R.balls - s.balls, need = R.target - s.runs;
+    const close = R.target > 0 && (left === 1 || (left <= 2 && need <= 8) || (s.wkts === R.wickets - 1 && need <= 6 && left <= 3));
     this.setDrama(close ? `${left === 1 ? 'LAST BALL!' : left + ' BALLS LEFT!'} NEED ${need}` : false);
-    this.readyFor = 1.8;          // 0.10.0: time for the bowler's walk back to the mark (it covers the field moving)
+    this.readyFor = this.mode === 'smash' ? 0.7 : 1.8;          // 0.10.0: time for the bowler's walk back to the mark (it covers the field moving)
+    if (this.mode === 'smash') this.lightTarget();
     // crowd moments (0.8.0): once a match the dog gets loose; now and then the crowd starts a Mexican wave
     if (!close && this.dogBall >= 0 && s.balls >= this.dogBall && this.world.scenery.invade(Math.random)) {
       this.dogBall = -1;
@@ -347,15 +431,36 @@ export class Game {
     this.bowlerMood = 'idle';
     this.input.enabled = true;
     this.setPhase('ready');
+    if (s.balls > 0) this.ui.tvbar(this);
+  }
+
+  /** Target Smash: light a new target each ball (never the same one twice running). */
+  private lightTarget(): void {
+    const list = this.world.targets.filter(t => t.id !== 'sightscreen' && t !== this.lit);
+    this.lit = list[Math.floor(this.rand() * list.length)] ?? null;
+    this.beacon.visible = !!this.lit;
   }
 
   private finish(won: boolean): void {
     const s = this.stats;
     s.won = won;
+    this.beacon.visible = false; this.ui.tvbar(null);
+    // 0.11.0: bests for the modes
+    if (this.mode === 'endless' || this.mode === 'smash') {
+      const key = this.mode;
+      if (s.runs > this.save.best[key]) { this.save.best[key] = s.runs; s.newBest = s.runs > 0; }
+      s.won = true; won = true;
+    } else if (this.mode === 'daily') {
+      const d = this.save.daily, k = today().key;
+      if (d.date !== k) { d.date = k; d.best = -1; d.tries = 0; d.log = []; }
+      d.tries++;
+      if (s.runs > d.best) { d.best = s.runs; d.log = [...s.log]; s.newBest = true; }
+      s.won = true; won = true;
+    } else if (this.mode === 'duo' && this.duo.player === 1) { this.duo.p1 = s; won = true; s.won = true; }
     this.tally.won = won; this.tally.wkts = s.wkts;
     this.checkMissions();
     this.setDrama(false); this.ui.runPrompt(null); this.tell.visible = false;
-    const lastBall = won && s.balls === this.bowler.balls;
+    const lastBall = this.mode === 'match' && won && s.balls === this.rules.balls;
     if (lastBall) { s.coins += 10; this.fx.confetti(new THREE.Vector3(0, 3, -8), 160); }
     this.audio.duck(won ? 4 : 3);
     if (won) { s.coins += 25; this.audio.play('win', 0.8); this.audio.play('roar', 1); this.world.crowdMood = 2; this.world.crowdUntil = this.t + 6; this.fx.confetti(new THREE.Vector3(0, 2, -4), 140); this.rig.go(KEYS.raise, 0.3); this.rig.bounce = 1; this.stamp(lastBall ? 'LAST-BALL WIN!' : 'YOU WIN!', 'win'); }
@@ -365,7 +470,7 @@ export class Game {
     this.save.stars[this.bowler.id] = stars.map((v, i) => v || this.missionsDone[i]);
     storeSave(this.save);
     try {
-      if (won) { const b = JSON.parse(localStorage.getItem('sloggers.beaten') || '[]') as string[]; if (!b.includes(this.bowler.id)) { b.push(this.bowler.id); localStorage.setItem('sloggers.beaten', JSON.stringify(b)); } }
+      if (won && this.mode === 'match') { const b = JSON.parse(localStorage.getItem('sloggers.beaten') || '[]') as string[]; if (!b.includes(this.bowler.id)) { b.push(this.bowler.id); localStorage.setItem('sloggers.beaten', JSON.stringify(b)); } }
     } catch { /* private mode */ }
     this.input.enabled = false;
     this.setPhase('over');
@@ -568,21 +673,38 @@ export class Game {
     if (this.paused) { this.render(0); return; }
     this.timeScale = this.realT < this.slowUntil ? 0.28 : Math.min(1, this.timeScale + dtReal * 3);
     // six-cam: the flight of a six in slow motion
-    const sixSlow = this.camMode === 'six' && this.phase === 'hit' && !this.hitDone ? 0.6 : 1;
+    const sixSlow = (this.camMode === 'six' || this.camMode === 'ballcam') && this.phase === 'hit' && !this.hitDone ? (this.camMode === 'ballcam' ? 0.5 : 0.6) : 1;
     const dt = dtReal * this.timeScale * sixSlow;
     this.t += dt; this.phaseT += dt;
     this.input.poll(performance.now());
     const press = this.input.take();
     const ph = this.phase;
     this.controls(press, dtReal);
+    // Target Smash: the clock runs while the balls are being bowled and hit (not while the last one is cheered)
+    if (this.mode === 'smash' && this.smashLeft > 0 && (ph === 'ready' || ph === 'runup' || ph === 'ball' || ph === 'hit')) {
+      const was = Math.ceil(this.smashLeft);
+      this.smashLeft = Math.max(0, this.smashLeft - dt);
+      if (Math.ceil(this.smashLeft) !== was) { this.updateScore(); if (this.smashLeft <= 5 && this.smashLeft > 0) this.audio.play('tick', 0.8, 1.3); }
+      if (this.smashLeft <= 0) { this.ui.call('TIME!'); this.audio.play('beep', 0.8); }
+    }
+    if (this.beacon.visible && this.lit) {
+      this.lit.box.getCenter(this.beacon.position);
+      this.beacon.position.y = this.lit.box.max.y + 3 + Math.sin(this.realT * 4) * 0.6;
+      this.beacon.scale.setScalar(5 + Math.sin(this.realT * 8) * 0.4);
+    }
 
     if (ph === 'menu') this.cast.menuStage(this.realT);
     if (ph === 'intro') {
-      this.poseBowlerIntro(this.t);
-      if (this.phaseT > 2.9) this.nextBall();
+      this.poseWalkout(this.phaseT);
+      if (!this.walkCard && this.phaseT > WALK_T) {
+        this.walkCard = true;
+        this.ui.walkout(this.bowler, GROUND_NAME[GROUND_OF[this.bowler.id]] + (this.world.scenery.night ? ' · UNDER LIGHTS' : ''), this.modeInfo());
+        this.audio.play('roar', 0.7); this.world.crowdMood = 2; this.world.crowdUntil = this.t + 1.6;
+      }
+      if (this.phaseT > INTRO_T) { this.ui.walkout(null); this.nextBall(); }
     } else if (ph === 'ready') {
       this.poseWalkBack(this.phaseT, this.readyFor);
-      if (this.phaseT > this.readyFor) { this.setPhase('runup'); this.bowlerMood = 'run'; }
+      if (this.phaseT > this.readyFor) { this.setPhase('runup'); this.bowlerMood = 'run'; this.ui.tvbar(null); }
     } else if (ph === 'runup') {
       // last-ball drama: the run-up in slow motion
       if (this.drama) this.phaseT -= dt * 0.4;
@@ -666,9 +788,28 @@ export class Game {
     this.render(dtReal);
   }
 
+  /** 0.11.0 bowler walk-outs: in from the far boundary to the mark, then the signature pose under the name card. */
+  private poseWalkout(t: number): void {
+    const b = this.bowlerP; if (!b) return;
+    if (t >= WALK_T) { this.poseBowlerIntro(this.t); return; }
+    this.placeBowler(0);
+    const mark = tmp3.copy(b.group.position), gate = tmp2.set(mark.x + WALK_FROM[0], 0, mark.z + WALK_FROM[1]);
+    const k = t / WALK_T, e = k * (1.6 - 0.6 * k);                    // a steady walk, easing to a stop at the mark
+    b.group.position.copy(gate).lerp(mark, e);
+    faceDir(b.group, mark.x - gate.x, mark.z - gate.z);
+    b.idle(this.t, 0);
+    const d = gate.distanceTo(mark) * e, id = this.bowler.id;
+    b.play('walk', d / (id === 'nana' ? 0.9 : 1.6) * 2.33);
+    if (id === 'nana') b.roll = Math.sin(d / 0.9 * Math.PI * 2) * 0.08;
+    if (id === 'ravi') b.lean = 0.05;
+    b.gaze = this.batterHead.set(this.rig.group.position.x, 1.45, this.rig.group.position.z);
+    // the last strides: a look up at the crowd and a wave
+    if (k > 0.65) { const w = (k - 0.65) / 0.35; b.pointArm(1, tmp.set(0.45, 0.75 + Math.sin(this.t * 9) * 0.15 * w, -0.3).normalize()); }
+  }
+
   private poseBowlerIntro(t: number): void {
     const b = this.bowlerP; if (!b) return;
-    this.placeBowler(0.55);
+    this.placeBowler(0);
     faceDir(b.group, 0, 1);
     // a show-off pose for each bowler
     if (this.bowler.id === 'ravi') { b.cheer(t * 0.6); b.pointArm(1, tmp.set(0.3, 1, -0.2)); }
@@ -737,7 +878,9 @@ export class Game {
     if (this.aidMarker) { this.world.bounceMark.position.set(d.bounce.x, 0.025, d.bounce.z); (this.world.bounceMark.material as THREE.MeshBasicMaterial).opacity = 0.9; }
     this.stats.balls++;
     this.ballNo++;
-    this.world.scenery.setTime(Math.min(1, (this.stats.balls - 1) / Math.max(1, this.bowler.balls - 1)));
+    const tk = this.mode === 'smash' ? 1 - this.smashLeft / SMASH_TIME : isFinite(this.rules.balls) ? (this.stats.balls - 1) / Math.max(1, this.rules.balls - 1) : (this.stats.balls - 1) / 36;
+    this.world.scenery.setTime(Math.max(0, Math.min(1, tk)));
+    this.ui.tvbar(null);
     this.updateScore();
   }
 
@@ -745,6 +888,11 @@ export class Game {
   private controls(press: Press, dtReal: number): void {
     const ph = this.phase;
     if (this.paused) return;
+    if (ph === 'intro') {
+      // any batting press skips the walk-out (first to the name card, then on to the first ball)
+      if (press.swing || press.slog) this.phaseT = this.phaseT < WALK_T ? WALK_T : INTRO_T;
+      return;
+    }
     const batting = (ph === 'ready' || ph === 'runup' || ph === 'ball') && !this.swing;
     if (batting) {
       if ((press.stepIn || press.stepBack) && this.step === 0 && (ph !== 'ball' || this.ballT < this.cT - 0.22)) this.doStep(press.stepIn ? 1 : -1);
@@ -868,7 +1016,7 @@ export class Game {
         this.ball.visible = false;
         if (!this.swing) this.ui.timing('LEFT IT', 'miss');
         else { this.faceBowler('grin', 1.4); this.rig.go(KEYS.beaten, 0.3, 'ease', 0.35).then(KEYS.lookBack, 0.3, 'ease', 0.5).then(KEYS.stance, 0.4); }   // beaten: a wince and a look back at the keeper; the bowler grins
-        this.stats.log.push('•');
+        { this.stats.log.push('•'); if (this.mode === 'smash') this.mult = 1; }
         this.stamp('DOT BALL', 'dot');
         this.updateScore();
         this.toAfter(1.2);
@@ -940,7 +1088,17 @@ export class Game {
     if (sw.shot === 'super' || sw.grade === 'perfect') this.ui.glint(sw.shot === 'super');
     this.followFrom.copy(this.camPos);
     this.camMode = hp.outcome.kind === 'six' ? 'six' : 'follow';
-    if (this.camMode === 'six') this.ui.sixcam(true);
+    // 0.11.0: a huge six (or a super shot) into the crowd gets the ball-cam, ending on the fan it comes down by
+    this.bigSix = false; this.fanAt = null;
+    if (hp.outcome.kind === 'six') {
+      const end = toV(hp.p[hp.p.length - 1]);
+      const intoSomething = this.superTarget || this.world.targets.some(t => t.id !== 'blimp' && t.box.containsPoint(end));
+      if (!intoSomething && (Math.hypot(end.x, end.z + 10) > 60 || end.y > 3 || sw.shot === 'super' || sw.grade === 'perfect')) {
+        const fan = this.world.borrowFan(end, this.t);
+        if (fan) { this.bigSix = true; this.fanAt = fan.clone(); this.camMode = 'ballcam'; }
+      }
+    }
+    if (this.camMode === 'six' || this.camMode === 'ballcam') this.ui.sixcam(true);
     this.input.enabled = false;
     // the batters set off if it is safe; the player can call more (and risk a run-out)
     const o = hp.outcome;
@@ -1086,11 +1244,15 @@ export class Game {
         const end = toV(hp.p[hp.p.length - 1]);
         const tgt = this.superTarget ?? this.world.targets.find(t => t.id !== 'blimp' && t.box.containsPoint(end)) ?? null;
         if (tgt && !this.smashed.has(tgt) && !(tgt.id === 'blimp' && this.blimpHit)) this.smash(tgt, this.superTarget?.id === 'blimp' ? this.ball.position.clone() : end);
-        this.score(6, 'SIX!', 'six');
+        this.score(6, 'SIX!', 'six', end);
         this.stats.sixes++;
         this.world.scenery.scatterBirds();
         this.world.scenery.fetch(end);
-        if (!tgt && this.world.crowdCatch(end, this.t)) { this.ui.bonus('CAUGHT IN THE CROWD!'); this.audio.play('cheer', 0.8); }
+        if (!tgt && this.bigSix) {
+          if (this.rand() < 0.5 && this.world.crowdCatchNear(end, this.t, 3)) { this.ui.bonus('WHAT A CATCH IN THE CROWD!'); this.audio.play('cheer', 0.9); }
+          else { const cup = this.world.crowdSpill(end, this.t, 3); if (cup) { this.fx.splash(cup); this.ui.bonus('DRINK EVERYWHERE!'); this.audio.play('ooh', 0.9); this.audio.play('thud', 0.4, 1.6); } }
+        } else if (!tgt && this.world.crowdCatch(end, this.t)) { this.ui.bonus('CAUGHT IN THE CROWD!'); this.audio.play('cheer', 0.8); }
+        if (this.world.scenery.dark) this.fx.fireworks(end.clone().setY(0), sw.shot === 'super' ? 7 : 4);
         this.keepBest(hp, 6 + (tgt ? 3 : 0) + Math.hypot(end.x, end.z) / 30, sw.shot === 'super');
         this.tally.sixKinds.add(this.d!.kind);
         if (this.step > 0) this.tally.stepSix = true;
@@ -1108,9 +1270,9 @@ export class Game {
     } else if (o.kind === 'four') {
       if (this.hitT >= o.ropeT) {
         this.hitDone = true;
-        this.score(4, 'FOUR!', 'four');
-        this.stats.fours++;
         hitAt(hp, o.ropeT, tmp2 as unknown as V3);
+        this.score(4, 'FOUR!', 'four', tmp2);
+        this.stats.fours++;
         this.world.scenery.fetch(tmp2.clone());
         this.keepBest(hp, 4, false);
         this.tally.fours++;
@@ -1181,7 +1343,7 @@ export class Game {
       this.fx.feedTrail(null);
     }
     // the camera comes back to the batter once the ball is on its way back
-    if ((this.camMode === 'follow' || this.camMode === 'six') && (this.phaseT > (this.camMode === 'six' ? 1.8 : 1.4) || (this.throwArc && this.throwArc.t > 0.2))) { this.camMode = 'bat'; this.ui.sixcam(false); }
+    if ((this.camMode === 'follow' || this.camMode === 'six' || this.camMode === 'ballcam') && (this.phaseT > (this.camMode === 'ballcam' ? 2.4 : this.camMode === 'six' ? 1.8 : 1.4) || (this.throwArc && this.throwArc.t > 0.2))) { this.camMode = 'bat'; this.ui.sixcam(false); }
   }
 
   private toAfter(time: number): void {
@@ -1189,7 +1351,8 @@ export class Game {
     this.checkMissions();
     this.updateScore();
     this.setPhase('after');
-    if (this.stats.runs >= this.bowler.target) { this.afterFor = Math.min(time, 1.6); }
+    if (this.mode === 'smash') this.afterFor = Math.min(time, 1.1);       // keep the balls coming
+    if (this.rules.target > 0 && this.stats.runs >= this.rules.target) { this.afterFor = Math.min(time, 1.6); }
   }
 
   /** The two batters running between the wickets, as far as the runs called. */
@@ -1235,7 +1398,7 @@ export class Game {
       this.score(done, done === 1 ? '1 RUN' : `${done} RUNS`, 'runs');
       if (done > this.runSafe) this.ui.bonus('JUST MADE IT!');
       if (done >= 2) { this.world.crowdMood = 1; this.world.crowdUntil = this.t + 1.5; }
-    } else { this.stats.log.push('•'); this.stamp('NO RUN', 'dot'); this.updateScore(); }
+    } else { { this.stats.log.push('•'); if (this.mode === 'smash') this.mult = 1; } this.stamp('NO RUN', 'dot'); this.updateScore(); }
     this.toAfter(1.5);
   }
 
@@ -1246,7 +1409,21 @@ export class Game {
   }
 
   private out(how: string): void {
-    if (this.save.lives > 0 && !this.lifeUsed) {
+    if (this.mode === 'smash') {
+      // Target Smash: no wickets, but it costs time and the multiplier
+      this.smashLeft = Math.max(0, this.smashLeft - SMASH_OUT_COST);
+      this.mult = 1; this.combo = 0;
+      this.stats.log.push('W');
+      this.umpSignal = 'out'; this.bowlerMood = 'cheer';
+      this.stamp(how, 'out');
+      this.ui.bonus(`-${SMASH_OUT_COST} SECONDS!`);
+      this.audio.play('groan', 0.6);
+      this.rig.go(KEYS.slump, 0.6, 'ease');
+      this.updateScore();
+      this.toAfter(1.8);
+      return;
+    }
+    if (this.save.lives > 0 && !this.lifeUsed && (this.mode === 'match' || this.mode === 'endless')) {
       // a second life from the shop: one dismissal a match doesn't count
       this.lifeUsed = true; this.save.lives--; storeSave(this.save);
       this.stats.log.push('•');
@@ -1275,7 +1452,23 @@ export class Game {
     this.toAfter(2.4);
   }
 
-  private score(runs: number, label: string, kind: 'six' | 'four' | 'runs'): void {
+  private score(runs: number, label: string, kind: 'six' | 'four' | 'runs', at?: THREE.Vector3): void {
+    // where it went: for runs, the furthest the ball got from the bat
+    let p: { x: number; z: number } = at ?? this.ball.position;
+    if (!at && this.hit) { let best = -1; for (const q of this.hit.p) { const d = q.x * q.x + q.z * q.z; if (d > best) { best = d; p = q; } } }
+    this.stats.shots.push({ x: p.x, z: p.z, runs });
+    if (this.mode === 'smash') {
+      // points: runs times the multiplier, which builds with every boundary
+      const pts = runs * this.mult;
+      this.stats.runs += pts;
+      this.stats.log.push(String(runs));
+      if (runs >= 4) { this.mult = Math.min(5, this.mult + 1); this.ui.call(`x${this.mult} MULTIPLIER!`); } else this.mult = 1;
+      this.recordHeat(runs);
+      this.stamp(pts > runs ? `${label} x${pts / runs}` : label, kind);
+      if (runs >= 4) this.audio.play('coin', 0.5);
+      this.updateScore();
+      return;
+    }
     this.stats.runs += runs;
     this.stats.log.push(String(runs));
     this.recordHeat(runs);
@@ -1292,23 +1485,32 @@ export class Game {
     this.wind(0.5);
     t.hits++;
     this.stats.smashes++;
-    const bonus = t.id === 'blimp' ? 4 : 2;
+    let bonus = t.id === 'blimp' ? 4 : 2;
+    if (this.mode === 'smash') {
+      // Target Smash: 10 points a target, 30 for the lit one, times the multiplier
+      const isLit = t === this.lit;
+      bonus = (isLit ? 30 : 10) * this.mult;
+      this.mult = Math.min(5, this.mult + (isLit ? 2 : 1));
+      if (isLit) { this.ui.call(`LIT TARGET! x${this.mult}`); this.beacon.visible = false; this.lit = null; }
+    }
     this.stats.runs += bonus;
     this.stats.coins += 10;
     this.shake = 0.3;
     this.input.rumble(1, 0.8, 350);
     this.audio.play('coin', 0.7, 1.2);
     switch (t.id) {
-      case 'blimp': this.blimpHit = true; this.world.blimpPop = 4.5; this.audio.play('pop', 1); this.fx.confetti(at, 120); this.fx.smoke(at); this.ui.bonus(`BLIMP POPPED! +${bonus} RUNS`); break;
-      case 'pavilion': this.audio.play('glass', 1); this.fx.shards(at, 34); this.ui.bonus(`PAVILION WINDOW! +${bonus} RUNS`); break;
-      case 'scoreboard': this.audio.play('thud', 1); this.audio.play('beep', 0.6); this.fx.shards(at, 14); this.fx.smoke(at); this.scramble = 2.2; this.ui.bonus(`SCOREBOARD SCRAMBLED! +${bonus} RUNS`); break;
-      case 'icevan': this.audio.play('thud', 1); this.audio.play('beep', 0.5, 0.7); this.fx.confetti(at, 40); this.carWobble = { obj: t.obj, t: 0 }; this.ui.bonus(`ICE-CREAM VAN! +${bonus} RUNS`); break;
-      case 'car': this.audio.play('glass', 0.7); this.audio.play('alarm', 0.6); this.fx.shards(at, 16); this.carWobble = { obj: t.obj, t: 0 }; this.ui.bonus(`CAR ALARM! +${bonus} RUNS`); break;
-      case 'marquee': this.audio.play('thud', 1); this.fx.smoke(at); this.fx.confetti(at, 30); this.tentWobble = 1.6; this.ui.bonus(`TEA TENT! +${bonus} RUNS`); break;
-      default: this.audio.play('thud', 1); this.ui.bonus(`SIGHT SCREEN! +${bonus} RUNS`);
+      case 'blimp': this.blimpHit = true; this.world.blimpPop = 4.5; this.audio.play('pop', 1); this.fx.confetti(at, 120); this.fx.smoke(at); this.ui.bonus(`BLIMP POPPED! +${bonus} ${this.unit}`); break;
+      case 'pavilion': this.audio.play('glass', 1); this.fx.shards(at, 34); this.ui.bonus(`PAVILION WINDOW! +${bonus} ${this.unit}`); break;
+      case 'scoreboard': this.audio.play('thud', 1); this.audio.play('beep', 0.6); this.fx.shards(at, 14); this.fx.smoke(at); this.scramble = 2.2; this.ui.bonus(`SCOREBOARD SCRAMBLED! +${bonus} ${this.unit}`); break;
+      case 'icevan': this.audio.play('thud', 1); this.audio.play('beep', 0.5, 0.7); this.fx.confetti(at, 40); this.carWobble = { obj: t.obj, t: 0 }; this.ui.bonus(`ICE-CREAM VAN! +${bonus} ${this.unit}`); break;
+      case 'car': this.audio.play('glass', 0.7); this.audio.play('alarm', 0.6); this.fx.shards(at, 16); this.carWobble = { obj: t.obj, t: 0 }; this.ui.bonus(`CAR ALARM! +${bonus} ${this.unit}`); break;
+      case 'marquee': this.audio.play('thud', 1); this.fx.smoke(at); this.fx.confetti(at, 30); this.tentWobble = 1.6; this.ui.bonus(`TEA TENT! +${bonus} ${this.unit}`); break;
+      default: this.audio.play('thud', 1); this.ui.bonus(`SIGHT SCREEN! +${bonus} ${this.unit}`);
     }
     this.updateScore();
   }
+  private get unit(): string { return this.mode === 'smash' ? 'POINTS' : 'RUNS'; }
+
   // ---------------------------------------------------------------- the best-shot replay
 
   private keepBest(hp: HitPlay, score: number, isSuper: boolean): void {
@@ -1414,7 +1616,7 @@ export class Game {
   }
 
   private checkMissions(): void {
-    if (!this.stats) return;
+    if (!this.stats || this.mode !== 'match') return;
     const list = MISSIONS[this.bowler.id];
     const had = this.save.stars[this.bowler.id] ?? [false, false, false];
     list.forEach((m, i) => {
@@ -1471,10 +1673,14 @@ export class Game {
 
   private updateScore(): void {
     const s = this.stats; if (!s) return;
-    const left = this.bowler.balls - s.balls;
-    const need = Math.max(0, this.bowler.target - s.runs);
-    this.needText = need <= 0 ? 'TARGET REACHED!' : `NEED ${need} OFF ${left}`;
-    this.world.score(s.runs, s.wkts, this.bowler.target, left, this.scramble);
+    const R = this.rules;
+    const left = isFinite(R.balls) ? R.balls - s.balls : 0;
+    const need = Math.max(0, R.target - s.runs);
+    if (R.target > 0) this.needText = need <= 0 ? 'TARGET REACHED!' : `NEED ${need} OFF ${left}`;
+    else if (this.mode === 'endless') this.needText = `OVER ${Math.floor(s.balls / 6) + 1} · BEST ${Math.max(this.save.best.endless, s.runs)}`;
+    else if (this.mode === 'smash') this.needText = `${Math.ceil(this.smashLeft)}s LEFT · x${this.mult}`;
+    else this.needText = `${left} BALL${left === 1 ? '' : 'S'} LEFT`;
+    this.world.score(s.runs, s.wkts, R.target > 0 ? R.target : s.runs, left, this.scramble);
     this.ui.hud(this);
   }
 
@@ -1496,9 +1702,19 @@ export class Game {
       if (!portrait) look.addScaledVector(tmp3.set(Math.cos(a), 0, -Math.sin(a)), -1.9 * Math.min(1.6, cam.aspect / 1.78));
     } else if (this.camMode === 'intro') {
       const b = this.bowlerP?.group.position ?? new THREE.Vector3(0, 0, -26);
-      const a = 0.6 + this.phaseT * 0.25;
-      want.set(b.x + Math.sin(a) * 4.2, 1.6, b.z + Math.cos(a) * 4.2);
-      look.set(b.x, 1.1, b.z);
+      if (this.phaseT < WALK_T) {
+        // walk-out: low in front of the bowler, backing away as they come (0.11.0)
+        this.pathAt(0, tmp3);
+        const dx = -WALK_FROM[0], dz = -WALK_FROM[1], l = Math.hypot(dx, dz);
+        want.set(b.x + dx / l * 3.6 + 0.9, 1.3, b.z + dz / l * 3.6);
+        look.set(b.x, 1.15, b.z);
+      } else {
+        const a = 0.35 + (this.phaseT - WALK_T) * 0.22;
+        want.set(b.x + Math.sin(a) * 3.8, 1.5, b.z + Math.cos(a) * 3.8);
+        look.set(b.x, 1.15, b.z);
+        // in landscape the name card sits on the left, so the bowler poses on the right of the picture
+        if (cam.aspect > 1.25) { const vx = -Math.sin(a), vz = -Math.cos(a); look.x += vz * 1.25; look.z -= vx * 1.25; }
+      }
     } else if (this.camMode === 'bat') {
       want.copy(BAT_CAM);
       look.copy(BAT_LOOK);
@@ -1508,6 +1724,20 @@ export class Game {
         want.lerp(DRAMA_CAM, k); look.lerp(DRAMA_LOOK, k);
       }
       if (this.phase === 'ball' && this.f) look.x += Math.max(-0.6, Math.min(0.6, this.ball.position.x * 0.2));
+    } else if (this.camMode === 'ballcam') {
+      // 0.11.0 big-six ball-cam: right behind the ball, then round to the fan where it comes down
+      const b = this.ball.position;
+      tmp3.set(b.x, 0, b.z + 1).normalize();
+      if (!this.hitDone || !this.fanAt) {
+        want.set(b.x - tmp3.x * 3.2, b.y + 0.9, b.z - tmp3.z * 3.2);
+        if (Math.hypot(b.x, b.z) < 4) want.lerp(BAT_CAM, 1 - Math.hypot(b.x, b.z) / 4);
+        look.copy(b);
+      } else {
+        const f = this.fanAt;
+        tmp3.set(f.x, 0, f.z + 10).normalize();          // outwards from the middle of the field
+        want.set(f.x - tmp3.x * 4.6, f.y + 2.0, f.z - tmp3.z * 4.6);
+        look.set(f.x, f.y + 1.0, f.z);
+      }
     } else if (this.camMode === 'replay') {
       // ride alongside the ball, a little behind it, staying inside the rope
       const b = this.ball.position;
@@ -1543,10 +1773,11 @@ export class Game {
       look.copy(b);
     }
     if (this.menuSnap && this.camMode === 'menu') { this.menuSnap = false; this.camPos.copy(want); this.camLook.copy(look); }
-    const snap = this.camMode === 'follow' ? 4.5 : this.camMode === 'six' ? 6 : this.camMode === 'bat' ? 5 : this.camMode === 'replay' ? 3 : 2.2;
+    if (this.camSnapNext) { this.camSnapNext = false; this.camPos.copy(want); this.camLook.copy(look); }
+    const snap = this.camMode === 'intro' && this.phaseT < WALK_T ? 9 : this.camMode === 'follow' ? 4.5 : this.camMode === 'six' ? 6 : this.camMode === 'ballcam' ? (this.hitDone ? 3 : 10) : this.camMode === 'bat' ? 5 : this.camMode === 'replay' ? 3 : 2.2;
     const k = dt > 0 ? 1 - Math.exp(-dt * snap) : 0;
     this.camPos.lerp(want, k);
-    this.camLook.lerp(look, this.camMode === 'follow' || this.camMode === 'six' || this.camMode === 'replay' ? 1 - Math.exp(-dt * 9) : k);
+    this.camLook.lerp(look, this.camMode === 'follow' || this.camMode === 'six' || this.camMode === 'replay' || (this.camMode === 'ballcam' && !this.hitDone) ? 1 - Math.exp(-dt * 9) : k);
     cam.position.copy(this.camPos);
     if (this.shake > 0) {
       this.shake = Math.max(0, this.shake - dt);
@@ -1555,7 +1786,7 @@ export class Game {
     }
     cam.lookAt(this.camLook);
     // the scoreboard scramble and the wobbles
-    if (this.scramble > 0) { this.scramble = Math.max(0, this.scramble - dt); if (this.stats) this.world.score(this.stats.runs, this.stats.wkts, this.bowler.target, this.bowler.balls - this.stats.balls, this.scramble); }
+    if (this.scramble > 0) { this.scramble = Math.max(0, this.scramble - dt); if (this.stats) this.world.score(this.stats.runs, this.stats.wkts, this.rules.target > 0 ? this.rules.target : this.stats.runs, isFinite(this.rules.balls) ? this.rules.balls - this.stats.balls : 0, this.scramble); }
     if (this.carWobble) { const c = this.carWobble; c.t += dt; c.obj.position.y = Math.max(0, Math.sin(c.t * 25) * 0.08 * Math.max(0, 1 - c.t / 1.5)); if (c.t > 1.5) this.carWobble = null; }
     if (this.tentWobble > 0) { this.tentWobble = Math.max(0, this.tentWobble - dt); this.world.marquee.scale.set(1 + Math.sin(this.tentWobble * 20) * 0.04 * this.tentWobble, 1 - Math.sin(this.tentWobble * 20) * 0.05 * this.tentWobble, 1); }
   }

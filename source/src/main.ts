@@ -12,7 +12,7 @@ import { Game } from './game';
 import { UI } from './ui';
 import { DOWNSWING } from './sim/physics';
 
-const VERSION = '0.10.3';
+const VERSION = '0.11.0';
 const q = new URLSearchParams(location.search);
 
 async function boot(): Promise<void> {
@@ -62,7 +62,7 @@ async function boot(): Promise<void> {
   pre?.remove();
 
   const auto = q.get('autostart');
-  if (auto !== null) { ui.show('none'); game.start((auto || 'ravi') as 'ravi'); }
+  if (auto !== null) { ui.show('none'); game.start((auto || 'ravi') as 'ravi', (q.get('mode') || 'match') as 'match'); }
   const bot = q.has('bot');
   const fixed = q.has('test') ? 1 / 30 : 0;          // tests: every frame is 1/30 s, however slow the test browser
 
@@ -73,7 +73,7 @@ async function boot(): Promise<void> {
     const dt = fixed || (now - last) / 1000; last = now;
     if (bot && game.phase === 'ball' && !game.swing && game.f) {
       const mix = q.get('bot') === 'mix';
-      const b = botPlan ??= { off: mix ? (Math.random() - 0.5) * 0.32 : -0.004, shot: mix ? (Math.random() < 0.5 ? 'slog' : 'swing') as 'slog' : (q.get('bot') === 'slog' ? 'slog' : 'swing'), aim: mix ? Math.round(Math.random() * 2 - 1) : 0, vert: mix ? Math.round(Math.random() * 2 - 1) : 0, step: mix && Math.random() < 0.25 ? (Math.random() < 0.6 ? 1 : -1) : 0 };
+      const b = botPlan ??= { off: mix ? (Math.random() - 0.5) * 0.32 : -0.004, shot: mix ? (Math.random() < 0.5 ? 'slog' : 'swing') as 'slog' : (q.get('bot')?.startsWith('slog') ? 'slog' : 'swing'), aim: mix ? Math.round(Math.random() * 2 - 1) : q.get('bot') === 'slogaim' ? (Math.random() < 0.5 ? -1 : 1) : 0, vert: mix ? Math.round(Math.random() * 2 - 1) : 0, step: mix && Math.random() < 0.25 ? (Math.random() < 0.6 ? 1 : -1) : 0 };
       input.touchAim = b.aim; input.touchVert = b.vert;
       if (b.step && game.step === 0 && game.ballT < game.cT - 0.4) input.press(b.step > 0 ? 'stepIn' : 'stepBack');
       if (game.ballT >= game.cT - DOWNSWING + b.off) {
