@@ -140,7 +140,7 @@ export interface BowlerDef {
 export const BOWLERS: BowlerDef[] = [
   { id: 'ravi', name: 'ROCKET RAVI', title: 'Fast bowler', trick: 'Every third ball is a FIREBALL. Watch for bouncers.', target: 24, balls: 12, wickets: 3, runUp: 2.1 },
   { id: 'tilly', name: 'TWIRLY TILLY', title: 'Spin bowler', trick: 'Slow, but the ball curls in the air and spins off the pitch.', target: 28, balls: 12, wickets: 3, runUp: 1.5 },
-  { id: 'nana', name: 'NANA GOOGLY', title: 'Boss bowler', trick: 'Moon balls, wobble balls and a sneaky fast one. Never trust her.', target: 32, balls: 12, wickets: 3, runUp: 1.8, boss: true },
+  { id: 'nana', name: 'NANA GOOGLY', title: 'Boss bowler', trick: 'Moon balls, wobble balls and a sneaky fast one. Never trust her.', target: 26, balls: 12, wickets: 3, runUp: 1.8, boss: true },
 ];
 
 /**
@@ -173,16 +173,18 @@ export function bowl(id: BowlerDef['id'], n: number, r: () => number, ease = 1, 
     if (angry) { d.swing *= 1.5; d.turn *= 1.4; }
     if (n % 4 === 3 || (angry && n % 2 === 1)) { d.kind = 'drifter'; d.call = 'MEGA DRIFT!'; d.swing = way * 6.5; d.bounce.x = -way * 0.9 + 0.1; d.turn = -way * 1.2; }
   } else {
+    // 0.10.3 (Philip, 16 Dec: players found the boss too hard, tune her down ~25%): chase 26 not 32, the sneaky
+    // fast one every 5th ball at 31 m/s (was every 4th at 37), smaller wobble, a touch slower all round
     d.release = v3(0.65, 2.0, -18.7);
-    const pick = n % 4 === 3 || (angry && r() < 0.35) ? 'sneaky' : angry ? (['moon', 'wobble'] as const)[Math.floor(r() * 2)] : (['normal', 'moon', 'wobble'] as const)[Math.floor(r() * 3)];
-    d.speed = 22 + r() * 4;
+    const pick = n % 5 === 4 || (angry && r() < 0.25) ? 'sneaky' : angry ? (['moon', 'wobble'] as const)[Math.floor(r() * 2)] : (['normal', 'moon', 'wobble'] as const)[Math.floor(r() * 3)];
+    d.speed = 20 + r() * 3;
     d.bounce = v3(line(), 0, -4.5 - r() * 2);
     if (pick === 'moon') {
       d.kind = 'moon'; d.call = 'MOON BALL!'; d.speed = 10.5; d.bounce = v3(line() * 0.5, 0, -2.6 - r() * 1.2); d.bounceKeep = 0.5;
     } else if (pick === 'wobble') {
-      d.kind = 'wobble'; d.call = 'WOBBLE BALL!'; d.wobble = angry ? 0.45 : 0.32; d.speed = 20;
+      d.kind = 'wobble'; d.call = 'WOBBLE BALL!'; d.wobble = angry ? 0.34 : 0.24; d.speed = 18.5;
     } else if (pick === 'sneaky') {
-      d.kind = 'sneaky'; d.call = 'SNEAKY ONE!'; d.speed = 37; d.bounce = v3(-0.03, 0, -2.6); d.fire = false;
+      d.kind = 'sneaky'; d.call = 'SNEAKY ONE!'; d.speed = 31; d.bounce = v3(-0.03, 0, -2.6); d.fire = false;
     }
   }
   d.speed *= ease;
