@@ -137,6 +137,8 @@ function recolour(src: THREE.Texture, kit: KitDef): THREE.Texture {
 }
 
 export const COMBO_MAX = 6;
+/** Hit-stop on a perfect or super hit (18 Dec 2026): about one frame (~16 ms) of freeze, then full speed. */
+export const HIT_STOP = 0.016;
 
 export class Game {
   phase: Phase = 'menu';
@@ -172,6 +174,8 @@ export class Game {
   paused = false;
   timeScale = 1;
   private slowUntil = 0;
+  /** Hit-stop (18 Dec 2026): real seconds of freeze left after a big bat-on-ball contact; about one frame. */
+  private hitStop = 0;
   private realT = 0;
   t = 0;                                   // game time (slowed in slow motion)
   phaseT = 0;
@@ -674,7 +678,10 @@ export class Game {
     this.timeScale = this.realT < this.slowUntil ? 0.28 : Math.min(1, this.timeScale + dtReal * 3);
     // six-cam: the flight of a six in slow motion
     const sixSlow = (this.camMode === 'six' || this.camMode === 'ballcam') && this.phase === 'hit' && !this.hitDone ? (this.camMode === 'ballcam' ? 0.5 : 0.6) : 1;
-    const dt = dtReal * this.timeScale * sixSlow;
+    // hit-stop: a frame that starts inside the freeze holds still (one frame at 60 fps, two at 120 fps), then full speed
+    const frozen = this.hitStop > 0;
+    if (frozen) this.hitStop -= dtReal;
+    const dt = frozen ? 0 : dtReal * this.timeScale * sixSlow;
     this.t += dt; this.phaseT += dt;
     this.input.poll(performance.now());
     const press = this.input.take();
@@ -1044,7 +1051,7 @@ export class Game {
       hp = this.superShot(contact, sw.aim);
       this.lastAz = sw.aim * 62;
       this.superReady = false; this.combo = 0; this.stats.supers++;
-      this.slowUntil = this.realT + 0.9;
+      this.hitStop = HIT_STOP;              // was 0.9 s of slow motion: now a one-frame freeze, so the hit stays snappy
       this.audio.play('super', 0.9); this.audio.play('batBig', 1);
       this.stamp('SUPER SHOT!', 'super');
       this.input.rumble(1, 1, 400);
@@ -1058,7 +1065,7 @@ export class Game {
       if (g === 'perfect') {
         this.faceBowler('gasp', 1.1);
         this.combo += 2; this.stats.perfects++;
-        this.slowUntil = this.realT + 0.4;
+        this.hitStop = HIT_STOP;            // was 0.4 s of slow motion: now a one-frame freeze
         this.audio.play(sw.shot === 'slog' || sw.shot === 'loft' ? 'batBig' : 'bat', 1);
         this.input.rumble(0.8, 0.6, 180); this.shake = 0.15;
       } else if (g === 'good') {

@@ -14,6 +14,11 @@ Started 10 Dec 2026 for Philip. Camera behind the batter, cute toy cricketers in
   RUSH HOUR crowd/cars/trees copied in assets/models (rh_*). Rigged batter: Higgsfield turnaround + Meshy 3D (37 credits),
   recipe in tools/rider3d/README-powder-panic.md; files assets/models/slg_character_batter.{glb,jpg}.
 
+## 0.11.1 (18 Dec 2026): one-frame hit-stop
+- Perfect and SUPER hits no longer drop into slow motion (were 0.4 s / 0.9 s at 0.28x plus a ramp back). `doHit` sets `hitStop = HIT_STOP` (0.016 s); in `update` a frame that starts with `hitStop > 0` runs with dt 0, so the game freezes one frame at 60 fps (two at 120 fps) and carries on at full speed.
+- Kept: the slow motion when you're bowled (stumps cartwheel) and the six-cam / ball-cam slow flight.
+- Checked in the browser (?test&autostart=ravi&bot): one frozen step on a perfect hit, timeScale stays 1.
+
 ## 0.11.0 (16 Dec 2026): new ways to play, night matches, walk-outs, TV graphics, ball-cam
 Philip asked for every idea on the 21:28 list except the Christmas look (world tour = 0.12.0).
 - src/modes.ts: PLAY -> "How do you want to play?" (modes screen). WORLD TOUR (the old match), ENDLESS (1 wicket, bowlers rotate each over, pace +4%/over to x1.36, best saved), TARGET SMASH (60 s, lit target with a gold beacon, multiplier on boundaries/smashes, out = -5 s, clock stops between balls), DAILY CHALLENGE (seeded by date: same bowler + 6 balls for everyone, 2 wickets, share card canvas + navigator.share fallback to download), 2 PLAYERS (same seeded over each, pass screen, side-by-side result). Save: best.{endless,smash}, daily.{date,best,tries,log}.
