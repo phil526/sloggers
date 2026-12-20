@@ -160,7 +160,7 @@ export class Input {
 
   private firstPad(): Gamepad | null {
     let pads: (Gamepad | null)[] = [];
-    try { pads = navigator.getGamepads ? [...navigator.getGamepads()] : []; } catch { return null; }
+    try { pads = navigator.getGamepads ? [...((globalThis as typeof globalThis & { TrocaderoPad?: { read(): ReturnType<Navigator['getGamepads']> } }).TrocaderoPad?.read() ?? navigator.getGamepads())] : []; } catch { return null; }
     let any: Gamepad | null = null;
     for (const g of pads) { if (!g || !g.connected || g.buttons.length < 4) continue; if (g.mapping === 'standard') return g; any ??= g; }
     return any;
