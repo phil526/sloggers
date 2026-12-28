@@ -13,7 +13,7 @@ import type { Audio } from './audio/audio';
 
 /** "Back to arcade" shows only on the arcade site (or with ?arcade), never on the Claude link. */
 export const ARCADE = /^(phil526\.github\.io|(www\.)?trocaderoarcade\.com)$/.test(location.hostname) || /[?&]arcade\b/.test(location.search);
-export function goToArcade(): void { setTimeout(() => { location.href = 'https://phil526.github.io/'; }, 200); }
+export function goToArcade(): void { setTimeout(() => { location.href = (/trocaderoarcade\.com$/.test(location.hostname) ? location.origin + '/' : 'https://www.trocaderoarcade.com/'); }, 200); }
 
 export interface Settings { sound: number; crowd: number; music: number; vibration: boolean; touch: 'joystick' | 'dpad'; marker: boolean; pace: 'gentle' | 'normal' | 'spicy'; night: 'day' | 'night' | 'mix' }
 const DEFAULTS: Settings = { sound: 8, crowd: 7, music: 6, vibration: true, touch: 'joystick', marker: true, pace: 'normal', night: 'mix' };
